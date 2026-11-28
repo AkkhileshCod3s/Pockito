@@ -119,6 +119,6 @@ Released under the [MIT License](LICENSE).
 
 <img src="pockito-readme/divider.svg" alt="" width="70%">
 
-Made by [@AkkhileshCod3s](https://github.com/AkkhileshCod3s)
+Made by [@AkkhileshCod3s](https://github.com/AkkhileshCod3s) and [@AnshCodes94](https://github.com/AnshCodes94)
 
 </div>
