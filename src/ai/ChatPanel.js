@@ -113,6 +113,11 @@ export class ChatPanel {
     this.msgList.className = 'chat-card__msg-list';
     this.body.appendChild(this.msgList);
 
+    // Footer (solid white): attachment chip + input row
+    this.footer = document.createElement('div');
+    this.footer.className = 'chat-card__footer';
+    this.el.appendChild(this.footer);
+
     // Thinking indicator bubble (appended inside msgList when waiting)
     this.thinkingBubble = document.createElement('div');
     this.thinkingBubble.className = 'chat-msg chat-msg--pet chat-msg--thinking hidden';
@@ -163,7 +168,7 @@ export class ChatPanel {
     this.chip.appendChild(this.chipSpinner);
     this.chip.appendChild(this.chipRemove);
     this.attachmentRow.appendChild(this.chip);
-    this.body.appendChild(this.attachmentRow);
+    this.footer.appendChild(this.attachmentRow);
 
     // Input row: [camera] [upload] [message box] [send]
     this.inputRow = document.createElement('div');
@@ -202,7 +207,7 @@ export class ChatPanel {
     this.inputRow.appendChild(this.textarea);
     this.inputRow.appendChild(this.btnSend);
 
-    this.body.appendChild(this.inputRow);
+    this.footer.appendChild(this.inputRow);
     parent.appendChild(this.el);
   }
 
@@ -216,12 +221,16 @@ export class ChatPanel {
         z-index: 9998;
         width: ${PANEL_W}px;
         box-sizing: border-box;
-        background: #ffffff;
-        border: 1px solid #d9e5f4;
+        /* Header + footer are solid white. Only the message area is see-through.
+           Tweak: --glass-body (0 = fully clear, 1 = solid) and --glass-bubble (reply bubbles). */
+        --glass-body: rgba(255, 255, 255, 0.10);
+        --glass-bubble: rgba(255, 255, 255, 0.96);
+        background: transparent;
+        border: 1px solid rgba(255, 255, 255, 0.75);
         border-radius: 18px;
         box-shadow:
-          0 12px 32px rgba(24, 48, 92, 0.18),
-          0 2px 6px rgba(24, 48, 92, 0.08);
+          0 12px 32px rgba(10, 20, 45, 0.28),
+          0 2px 6px rgba(10, 20, 45, 0.14);
         display: flex;
         flex-direction: column;
         opacity: 0;
@@ -259,12 +268,11 @@ export class ChatPanel {
       .chat-card__tail.tail-down {
         bottom: -7px;
         clip-path: polygon(0 0, 100% 0, 50% 100%);
-        border-top: 1px solid #ffffff;
       }
       .chat-card__tail.tail-up {
         top: -7px;
         clip-path: polygon(50% 0, 0 100%, 100% 100%);
-        background: #f1f7ff;
+        background: #ffffff;
       }
       /* Header: logo + name (top left), close (top right) */
       .chat-card__header {
@@ -273,7 +281,7 @@ export class ChatPanel {
         justify-content: space-between;
         gap: 10px;
         padding: 9px 10px 9px 12px;
-        background: linear-gradient(180deg, #f1f7ff 0%, #ffffff 100%);
+        background: #ffffff;
         border-bottom: 1px solid #e3ecf7;
         border-radius: 17px 17px 0 0;
         cursor: grab;
@@ -308,12 +316,12 @@ export class ChatPanel {
         font-size: 14px;
         font-weight: 800;
         letter-spacing: 0.2px;
-        color: #1d4f91;
+        color: #12376b;
       }
       .chat-card__subtitle {
         font-size: 10.5px;
-        font-weight: 500;
-        color: #7b8ba3;
+        font-weight: 600;
+        color: #34445f;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -330,7 +338,7 @@ export class ChatPanel {
         background: transparent;
         border: none;
         border-radius: 8px;
-        color: #8a9ab0;
+        color: #3d4d68;
         cursor: pointer;
         padding: 0;
         transition: background 120ms ease, color 120ms ease;
@@ -344,7 +352,18 @@ export class ChatPanel {
         display: flex;
         flex-direction: column;
         gap: 8px;
-        padding: 10px 12px 12px 12px;
+        padding: 10px 12px;
+        background: var(--glass-body);
+      }
+      /* Footer: solid white */
+      .chat-card__footer {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 8px 12px 12px 12px;
+        background: #ffffff;
+        border-top: 1px solid #e3ecf7;
+        border-radius: 0 0 17px 17px;
       }
       /* Messages List */
       .chat-card__msg-list {
@@ -360,16 +379,20 @@ export class ChatPanel {
         width: 4px;
       }
       .chat-card__msg-list::-webkit-scrollbar-thumb {
-        background: #cfd9e6;
+        background: rgba(40, 60, 95, 0.35);
         border-radius: 4px;
       }
       .chat-card__empty {
         margin: auto;
-        padding: 10px 6px;
+        padding: 7px 12px;
         text-align: center;
         font-size: 11.5px;
         line-height: 1.45;
-        color: #8a9ab0;
+        font-weight: 600;
+        color: #26324a;
+        background: rgba(255, 255, 255, 0.92);
+        border-radius: 12px;
+        box-shadow: 0 1px 4px rgba(10, 20, 45, 0.15);
       }
       .chat-msg {
         display: flex;
@@ -394,19 +417,20 @@ export class ChatPanel {
         background: linear-gradient(180deg, #3d9cf2 0%, #2d82db 100%);
         color: #ffffff;
         border-bottom-right-radius: 4px;
-        box-shadow: 0 1px 3px rgba(45, 130, 219, 0.28);
+        box-shadow: 0 2px 6px rgba(10, 20, 45, 0.25);
         white-space: pre-wrap;
       }
       .chat-msg--pet .chat-msg__bubble {
-        background: #f3f6fb;
-        color: #26324a;
+        background: var(--glass-bubble);
+        color: #172033;
         border-bottom-left-radius: 4px;
-        border: 1px solid #e3eaf4;
+        border: 1px solid rgba(255, 255, 255, 0.9);
+        box-shadow: 0 2px 6px rgba(10, 20, 45, 0.22);
         white-space: normal;
       }
       .chat-msg--error .chat-msg__bubble {
-        background: #fff1f1;
-        color: #b4233a;
+        background: rgba(255, 241, 241, 0.94);
+        color: #a11d33;
         border: 1px solid #f6b8c0;
         white-space: pre-wrap;
       }
@@ -428,8 +452,8 @@ export class ChatPanel {
       .chat-msg--pet .chat-msg__bubble blockquote {
         margin: 4px 0;
         padding: 2px 8px;
-        border-left: 3px solid #cbd5e1;
-        color: #64748b;
+        border-left: 3px solid #94a3b8;
+        color: #475569;
         font-style: italic;
       }
       .chat-msg--pet .chat-msg__bubble table {
@@ -440,7 +464,7 @@ export class ChatPanel {
       }
       .chat-msg--pet .chat-msg__bubble th,
       .chat-msg--pet .chat-msg__bubble td {
-        border: 1px solid #cbd5e1;
+        border: 1px solid #94a3b8;
         padding: 4px 6px;
         text-align: left;
       }
@@ -451,12 +475,12 @@ export class ChatPanel {
       .chat-msg--pet .chat-msg__bubble code:not(pre code) {
         font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
         font-size: 0.9em;
-        background: rgba(0, 0, 0, 0.08);
+        background: rgba(15, 30, 60, 0.10);
         padding: 2px 4px;
         border-radius: 4px;
       }
       .chat-msg--pet .chat-msg__bubble a.pockito-ext-link {
-        color: #2563eb;
+        color: #1d4ed8;
         text-decoration: underline;
         cursor: pointer;
         word-break: break-all;
@@ -466,14 +490,14 @@ export class ChatPanel {
         margin: 6px 0;
         border-radius: 8px;
         overflow: hidden;
-        background: #1e1e2e;
+        background: rgba(30, 30, 46, 0.96);
         box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
       }
       .code-block-header {
         display: flex;
         justify-content: space-between;
         align-items: center;
-        background: #181825;
+        background: rgba(24, 24, 37, 0.98);
         padding: 3px 8px;
         border-bottom: 1px solid #313244;
         font-family: ui-monospace, monospace;
@@ -561,7 +585,7 @@ export class ChatPanel {
         align-items: center;
         gap: 6px;
         background: #f1f5f9;
-        border: 1px solid rgba(45, 130, 219, 0.2);
+        border: 1px solid rgba(45, 130, 219, 0.3);
         border-radius: 10px;
         padding: 3px 8px;
         font-size: 11px;
@@ -587,7 +611,7 @@ export class ChatPanel {
       .chat-chip__remove {
         background: none;
         border: none;
-        color: #94a3b8;
+        color: #64748b;
         cursor: pointer;
         font-size: 14px;
         font-weight: 700;
@@ -608,7 +632,7 @@ export class ChatPanel {
         align-items: flex-end;
         gap: 3px;
         padding: 3px;
-        background: #f4f8fd;
+        background: #f1f6fc;
         border: 1px solid #d6e3f4;
         border-radius: 18px;
         transition: border-color 120ms ease, box-shadow 120ms ease, background 120ms ease;
@@ -629,7 +653,7 @@ export class ChatPanel {
         border: none;
         border-radius: 50%;
         padding: 0;
-        color: #6b819e;
+        color: #3d5373;
         cursor: pointer;
         transition: background 120ms ease, color 120ms ease;
       }
@@ -652,7 +676,7 @@ export class ChatPanel {
         font-family: inherit;
         font-size: 12.5px;
         line-height: 16px;
-        color: #26324a;
+        color: #172033;
         outline: none;
         resize: none;
         height: ${INPUT_MIN_H}px;
@@ -663,7 +687,7 @@ export class ChatPanel {
         -webkit-user-select: text !important;
       }
       .chat-card__textarea::placeholder {
-        color: #94a3b8;
+        color: #5b6b82;
       }
       .chat-btn-send {
         width: 24px;
