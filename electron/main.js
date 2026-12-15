@@ -17,6 +17,7 @@ import {
   systemPreferences,
 } from 'electron';
 import { MOBS, SIZES, MAX_PET_NAME, cleanPetName, loadSettings, saveSettings } from './settings.js';
+import { initNotch, setNotchEnabled, repositionNotch } from './notch.js';
 import { initUpdater, updateMenuItems } from './updater.js';
 import {
   hasKey,
@@ -158,6 +159,7 @@ function applySettings(patch) {
   saveSettings(settings);
   if (settings.petSize !== prevSize) win?.setBounds(stripBounds());
   if ('openAtLogin' in patch) app.setLoginItemSettings({ openAtLogin: settings.openAtLogin });
+  if ('notchEnabled' in patch) setNotchEnabled(settings.notchEnabled);
   send('settings', settings);
   buildTray();
 }
@@ -353,6 +355,7 @@ function buildTray() {
       submenu: [radio('Never', 'idleSleepMin', 0), radio('After 2 min', 'idleSleepMin', 2), radio('After 5 min', 'idleSleepMin', 5), radio('After 15 min', 'idleSleepMin', 15)],
     },
     { label: 'Open at login', type: 'checkbox', checked: settings.openAtLogin, click: (i) => applySettings({ openAtLogin: i.checked }) },
+    { label: 'Show notch panel', type: 'checkbox', checked: settings.notchEnabled, click: (i) => applySettings({ notchEnabled: i.checked }) },
     { type: 'separator' },
     {
       label: 'AI features',
@@ -1022,9 +1025,12 @@ app.whenReady().then(() => {
   createWindow();
   buildTray();
   initUpdater(buildTray);
+  initNotch({ popUpTrayMenu: () => tray?.popUpContextMenu() });
+  setNotchEnabled(settings.notchEnabled);
   setInterval(pollIdle, IDLE_POLL_MS);
   screen.on('display-metrics-changed', () => {
     win?.setBounds(stripBounds());
+    repositionNotch();
     if (setupWin) {
       const currentDisplay = screen.getDisplayMatching(setupWin.getBounds());
       const maxH = Math.round(currentDisplay.workArea.height * 0.92);
@@ -1032,8 +1038,8 @@ app.whenReady().then(() => {
       setupWin.setContentSize(440, Math.min(maxH, b.height));
     }
   });
-  screen.on('display-added', () => win?.setBounds(stripBounds()));
-  screen.on('display-removed', () => win?.setBounds(stripBounds()));
+  screen.on('display-added', () => { win?.setBounds(stripBounds()); repositionNotch(); });
+  screen.on('display-removed', () => { win?.setBounds(stripBounds()); repositionNotch(); });
 });
 
 app.on('window-all-closed', () => app.quit());

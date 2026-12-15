@@ -29,6 +29,7 @@ export const DEFAULTS = {
   idleSleepMin: 5,
   openAtLogin: false,
   aiEnabled: false,
+  notchEnabled: true,
   petNames: {}, // one custom name per pet, e.g. { bluefish: 'Bubbles' }
 };
 

@@ -1,4 +1,8 @@
 import { defineConfig } from 'vite';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('.', import.meta.url));
 
 export default defineConfig({
   base: './',
@@ -6,6 +10,12 @@ export default defineConfig({
   build: {
     target: 'chrome130',
     chunkSizeWarningLimit: 1000,
+    rollupOptions: {
+      input: {
+        main: resolve(root, 'index.html'),
+        notch: resolve(root, 'notch.html'),
+      },
+    },
   },
   server: {
     host: 'localhost',
