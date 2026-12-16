@@ -10,7 +10,7 @@ import { createBattery } from './notch/battery.js';
 import { createNetwork } from './notch/network.js';
 import { createBluetooth } from './notch/bluetooth.js';
 import { createClipboardHistory } from './notch/clipboard.js';
-import { notchColor } from '../src/shared/notchColors.js';
+import { notchColor } from './notchColors.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEV_URL = process.env.VITE_DEV_SERVER_URL;

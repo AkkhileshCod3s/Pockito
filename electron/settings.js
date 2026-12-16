@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
-import { NOTCH_COLORS, DEFAULT_NOTCH_COLOR } from '../src/shared/notchColors.js';
+import { NOTCH_COLORS, DEFAULT_NOTCH_COLOR } from './notchColors.js';
 
 export const SIZES = { small: 95, medium: 130, large: 175 };
 const OLD_SIZES = { 150: 'small', 210: 'medium', 290: 'large' };
