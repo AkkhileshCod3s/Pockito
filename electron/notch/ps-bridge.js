@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { PS_SCRIPT } from './ps-script.js';
 
@@ -7,6 +10,7 @@ import { PS_SCRIPT } from './ps-script.js';
 export class PsBridge {
   constructor() {
     this.child = null;
+    this.scriptPath = null;
     this.pending = new Map();
     this.nextId = 1;
     this.ready = null;
@@ -17,13 +21,21 @@ export class PsBridge {
     this.loggedError = false;
   }
 
+  cleanupScript() {
+    if (!this.scriptPath) return;
+    try { fs.unlinkSync(this.scriptPath); } catch {}
+    this.scriptPath = null;
+  }
+
   start() {
     if (process.platform !== 'win32') {
       throw new Error('System bridge requires Windows');
     }
+    this.scriptPath = path.join(os.tmpdir(), `pockito-bridge-${process.pid}-${Date.now()}.ps1`);
+    fs.writeFileSync(this.scriptPath, `\uFEFF${PS_SCRIPT}`, 'utf8');
     this.child = spawn(
       'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', PS_SCRIPT],
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', this.scriptPath],
       { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }
     );
     this.child.stdout.setEncoding('utf8');
@@ -37,6 +49,7 @@ export class PsBridge {
     });
     this.child.on('error', (err) => this.down(`PowerShell could not start: ${err.message}`));
     this.child.on('exit', () => {
+      this.cleanupScript();
       if (!this.stopped) this.down('System bridge process exited');
     });
   }
@@ -78,10 +91,11 @@ export class PsBridge {
     this.pending.clear();
     try { this.child?.kill(); } catch {}
     this.child = null;
+    this.cleanupScript();
     this.onDown?.(reason);
   }
 
-  request(cmd, extra = {}) {
+  request(cmd, extra = {}, timeoutMs = 8000) {
     if (!this.child || this.stopped) {
       return Promise.resolve({ ok: false, error: 'System bridge unavailable' });
     }
@@ -90,7 +104,7 @@ export class PsBridge {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         resolve({ ok: false, error: 'System bridge timed out' });
-      }, 8000);
+      }, timeoutMs);
       this.pending.set(id, { resolve, timer });
       try {
         this.child.stdin.write(JSON.stringify({ id, cmd, ...extra }) + '\n');
@@ -108,5 +122,6 @@ export class PsBridge {
     this.pending.clear();
     try { this.child?.kill(); } catch {}
     this.child = null;
+    this.cleanupScript();
   }
 }

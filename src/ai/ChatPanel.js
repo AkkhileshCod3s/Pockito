@@ -33,6 +33,7 @@ export class ChatPanel {
     this.isOpen = false;
     this.isOver = false;
     this.isAnchored = false;
+    this.standalone = false;
     this.isProcessingAttachment = false;
     this.isCapturing = false;
     this.currentAttachment = null;
@@ -837,6 +838,11 @@ export class ChatPanel {
 
   /** Points the tail at the pet; hides it when the panel has been moved over the pet. */
   #updateTail() {
+    if (this.standalone) {
+      this.tailDir = '';
+      this.tailEl.style.display = 'none';
+      return;
+    }
     const c = this.character;
     const scale = c.placement?.scale || 1;
     const floorY = c.placement?.floorY || 0;
@@ -882,6 +888,7 @@ export class ChatPanel {
 
   open({ greeting = null } = {}) {
     this.isOpen = true;
+    this.standalone = !!this.settings?.petHidden;
     this.host?.setChatMode(true);
 
     // Stop pet wandering and hold position
@@ -944,7 +951,8 @@ export class ChatPanel {
 
   onDragEnd() {
     if (!this.isOpen) return;
-    this.reanchor();
+    // Standalone panel keeps wherever the user dropped it; anchored panel re-tethers.
+    if (!this.standalone) this.reanchor();
     this.el.classList.remove('faded');
   }
 
@@ -953,6 +961,10 @@ export class ChatPanel {
    * Clamped to screen bounds, never updated per frame.
    */
   reanchor() {
+    if (this.standalone) {
+      this.#centerStandalone();
+      return;
+    }
     const scale = this.character.placement?.scale || 1;
     const standingHeight = this.character.mob.height * scale;
     const floorY = this.character.placement?.floorY || 0;
@@ -1002,6 +1014,23 @@ export class ChatPanel {
     this.#updateTail();
 
     this.isAnchored = true;
+  }
+
+  /** Pet hidden: float the panel centered in the work area, no tail or anchor. */
+  #centerStandalone() {
+    const cardW = PANEL_W;
+    const cardH = this.el.offsetHeight || 180;
+    const margin = 12;
+    this.base.left = Math.round(Math.max(margin, (window.innerWidth - cardW) / 2));
+    this.base.top = Math.round(Math.max(margin, Math.min(window.innerHeight - cardH - margin, (window.innerHeight - cardH) / 2)));
+    this.el.style.left = `${this.base.left}px`;
+    this.el.style.top = `${this.base.top}px`;
+    this.#setOffset(0, 0);
+    this.character.chatTargetX = null;
+    this.tailDir = '';
+    this.tailLeft = -1;
+    this.tailEl.style.display = 'none';
+    this.isAnchored = false;
   }
 
   #updateSendState() {
@@ -1256,9 +1285,16 @@ export class ChatPanel {
   }
 
   update() {
-    // Only does work while the pet is walking after a moved panel; otherwise nothing runs per frame.
     const c = this.character;
-    if (!this.isOpen || c.chatTargetX == null) return;
+    if (!this.isOpen) return;
+    // Live-adapt if the pet is hidden/shown while the chat stays open.
+    const standalone = !!this.settings?.petHidden;
+    if (standalone !== this.standalone) {
+      this.standalone = standalone;
+      this.reanchor();
+    }
+    // Only does work while the pet is walking after a moved panel; otherwise nothing runs per frame.
+    if (this.standalone || c.chatTargetX == null) return;
     this.#updateTail();
     const scale = c.placement?.scale || 1;
     if (!this.isDragging && Math.abs(c.loco.x - c.chatTargetX) < 0.03 * scale && Math.abs(c.loco.speed) < 0.08 * scale) {

@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app, safeStorage } from 'electron';
-import { getPetSystemPrompt, FORMAT_RULES } from './ai/prompts.js';
+import { getPetSystemPrompt, getNotchSystemPrompt, FORMAT_RULES } from './ai/prompts.js';
 
-export { getPetSystemPrompt, FORMAT_RULES };
+export { getPetSystemPrompt, getNotchSystemPrompt, FORMAT_RULES };
 
 /**
  * Groq API Configuration & Dynamic Model Resolution
@@ -54,12 +54,17 @@ const keyFilePath = () => path.join(app.getPath('userData'), 'groq.enc');
 
 // In-memory transcript limited to the last 10 turns (text only, never raw image or file blobs)
 let transcript = [];
+let notchTranscript = [];
 
 // In-memory cache of model IDs this key can access for the current session
 let cachedModels = null;
 
 export function clearTranscript() {
   transcript = [];
+}
+
+export function clearNotchTranscript() {
+  notchTranscript = [];
 }
 
 export function getTranscript() {
@@ -438,13 +443,8 @@ async function callGroqChat({ messages, model = MODEL_TEXT_DEFAULT, maxTokens = 
   }
 }
 
-/**
- * Unified chat method supporting plain text, text/code files, and image attachments.
- * Implements dynamic model selection, reasoning safeguards, and 404 model retry with fallback.
- */
-export async function chat({ userText = '', attachment = null, mobName = 'bluefish', petName = '' }) {
+async function runChatTurn({ userText = '', attachment = null, systemPrompt, history }) {
   const hasImage = attachment?.kind === 'image' && !!attachment?.dataUrl;
-  const systemPrompt = getPetSystemPrompt(mobName, { hasImage, petName });
 
   let promptContent = userText.trim();
   let transcriptNote = userText.trim();
@@ -458,7 +458,7 @@ export async function chat({ userText = '', attachment = null, mobName = 'bluefi
   }
 
   if (!promptContent && !hasImage) {
-    return { text: '...', mood: 'neutral', action: 'none' };
+    return { reply: { text: '...', mood: 'neutral', action: 'none' }, transcriptNote: null };
   }
 
   // Construct user message (multimodal if image attached, otherwise string)
@@ -482,13 +482,13 @@ export async function chat({ userText = '', attachment = null, mobName = 'bluefi
   }
 
   // Sliding transcript window (last 8 entries before this turn)
-  if (transcript.length > 8) {
-    transcript = transcript.slice(transcript.length - 8);
+  if (history.length > 8) {
+    history.splice(0, history.length - 8);
   }
 
   const messages = [
     { role: 'system', content: systemPrompt },
-    ...transcript,
+    ...history,
     userMessage,
   ];
 
@@ -501,9 +501,12 @@ export async function chat({ userText = '', attachment = null, mobName = 'bluefi
     targetModel = resolveVisionModel(availableModels, triedModels);
     if (!targetModel) {
       return {
-        text: "Image questions aren't available with your Groq key right now.",
-        mood: 'curious',
-        action: 'none',
+        reply: {
+          text: "Image questions aren't available with your Groq key right now.",
+          mood: 'curious',
+          action: 'none',
+        },
+        transcriptNote: null,
       };
     }
   } else {
@@ -530,9 +533,12 @@ export async function chat({ userText = '', attachment = null, mobName = 'bluefi
         nextModel = resolveVisionModel(availableModels, triedModels);
         if (!nextModel) {
           return {
-            text: "Image questions aren't available with your Groq key right now.",
-            mood: 'curious',
-            action: 'none',
+            reply: {
+              text: "Image questions aren't available with your Groq key right now.",
+              mood: 'curious',
+              action: 'none',
+            },
+            transcriptNote: null,
           };
         }
       } else {
@@ -558,9 +564,34 @@ export async function chat({ userText = '', attachment = null, mobName = 'bluefi
     }
   }
 
-  // Update transcript with lightweight summary (never image or file content)
-  transcript.push({ role: 'user', content: transcriptNote });
-  transcript.push({ role: 'assistant', content: JSON.stringify(reply) });
+  return { reply, transcriptNote };
+}
 
+/**
+ * Unified pet chat method supporting plain text, text/code files, and image attachments.
+ */
+export async function chat({ userText = '', attachment = null, mobName = 'bluefish', petName = '' }) {
+  const hasImage = attachment?.kind === 'image' && !!attachment?.dataUrl;
+  const systemPrompt = getPetSystemPrompt(mobName, { hasImage, petName });
+  const { reply, transcriptNote } = await runChatTurn({ userText, attachment, systemPrompt, history: transcript });
+  if (transcriptNote) {
+    transcript.push({ role: 'user', content: transcriptNote });
+    transcript.push({ role: 'assistant', content: JSON.stringify(reply) });
+  }
   return reply;
+}
+
+/**
+ * Standalone notch chat method with its own transcript and assistant prompt.
+ */
+export async function chatNotch({ userText = '', attachment = null }) {
+  const hasImage = attachment?.kind === 'image' && !!attachment?.dataUrl;
+  const systemPrompt = getNotchSystemPrompt({ hasImage });
+  const { reply, transcriptNote } = await runChatTurn({ userText, attachment, systemPrompt, history: notchTranscript });
+  const text = typeof reply?.text === 'string' && reply.text.trim() ? reply.text.trim() : '...';
+  if (transcriptNote) {
+    notchTranscript.push({ role: 'user', content: transcriptNote });
+    notchTranscript.push({ role: 'assistant', content: JSON.stringify({ text }) });
+  }
+  return { text };
 }

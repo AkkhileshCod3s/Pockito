@@ -17,14 +17,19 @@ import {
   systemPreferences,
 } from 'electron';
 import { MOBS, SIZES, MAX_PET_NAME, cleanPetName, loadSettings, saveSettings } from './settings.js';
-import { initNotch, setNotchEnabled, repositionNotch } from './notch.js';
-import { initUpdater, updateMenuItems } from './updater.js';
+import { initNotch, setNotchEnabled, repositionNotch, setNotchColor } from './notch.js';
+import { NOTCH_COLORS, notchColor } from '../src/shared/notchColors.js';
+import { initUpdater, updateMenuItems, updaterState, checkForUpdates, openReleases, installUpdate } from './updater.js';
+import { initSettingsWindow, openSettingsWindow, hideSettingsWindow, broadcastSettings } from './settings-window.js';
+import { initNotchChatWindow, openNotchChatWindow, broadcastNotchChat } from './notch-chat-window.js';
 import {
   hasKey,
   saveKey,
   deleteKey,
   testKey,
   chat,
+  chatNotch,
+  clearNotchTranscript,
   MAX_IMAGE_BYTES,
   MAX_TEXT_FILE_BYTES,
   MAX_TEXT_FILE_CHARS,
@@ -101,6 +106,11 @@ if (!app.requestSingleInstanceLock()) {
 // A short strip along the bottom normally; expanded when carried, or taller while chat is open.
 function stripBounds() {
   const { workArea } = screen.getPrimaryDisplay();
+  // Pet hidden but chat open: the window hosts only the standalone chat panel,
+  // centered over the whole work area (renderer hides the character).
+  if (chatOpen && settings.petHidden) {
+    return { x: workArea.x, y: workArea.y, width: workArea.width, height: workArea.height };
+  }
   let baseHeight = Math.round(settings.petSize * STRIP_HEIGHT_RATIO);
   if (chatOpen) {
     baseHeight = Math.max(baseHeight, Math.round(settings.petSize + 380));
@@ -139,7 +149,7 @@ function createWindow() {
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   win.setIgnoreMouseEvents(true, { forward: true });
   win.once('ready-to-show', () => {
-    win.showInactive();
+    if (!settings.petHidden) win.showInactive();
     buildTray();
   });
   win.on('show', () => buildTray());
@@ -160,18 +170,70 @@ function applySettings(patch) {
   if (settings.petSize !== prevSize) win?.setBounds(stripBounds());
   if ('openAtLogin' in patch) app.setLoginItemSettings({ openAtLogin: settings.openAtLogin });
   if ('notchEnabled' in patch) setNotchEnabled(settings.notchEnabled);
+  if ('notchColor' in patch) setNotchColor(settings.notchColor);
+  if ('notchX' in patch || 'notchDisplayId' in patch) repositionNotch();
+  if ('petHidden' in patch) {
+    if (settings.petHidden && !chatOpen) win?.hide();
+    else {
+      win?.showInactive();
+      if (chatOpen) win?.setBounds(stripBounds());
+    }
+  }
   send('settings', settings);
   buildTray();
+  broadcastSettings();
+  broadcastNotchChat();
+}
+
+function settingsUiState() {
+  return {
+    settings,
+    ai: { hasKey: hasKey(), enabled: !!settings.aiEnabled },
+    mobs: MOBS,
+    sizes: SIZES,
+    maxName: MAX_PET_NAME,
+    version: app.getVersion(),
+    update: updaterState(),
+  };
+}
+
+/** Validated patch application for the Settings window (same effects as the old tray items). */
+function applySettingsPatch(patch) {
+  const clean = {};
+  if (typeof patch.mob === 'string' && MOBS[patch.mob]) clean.mob = patch.mob;
+  if (Object.values(SIZES).includes(patch.petSize)) clean.petSize = patch.petSize;
+  if (typeof patch.autoWalk === 'boolean') clean.autoWalk = patch.autoWalk;
+  if (typeof patch.openAtLogin === 'boolean') clean.openAtLogin = patch.openAtLogin;
+  if (typeof patch.notchEnabled === 'boolean') clean.notchEnabled = patch.notchEnabled;
+  if (typeof patch.notchColor === 'string' && NOTCH_COLORS[patch.notchColor]) clean.notchColor = patch.notchColor;
+  if (typeof patch.petHidden === 'boolean') clean.petHidden = patch.petHidden;
+  if (typeof patch.walkSpeed === 'number' && Number.isFinite(patch.walkSpeed)) {
+    clean.walkSpeed = Math.min(2, Math.max(0.5, patch.walkSpeed));
+  }
+  if ([0, 2, 5, 15].includes(patch.idleSleepMin)) clean.idleSleepMin = patch.idleSleepMin;
+  if (Object.keys(clean).length) applySettings(clean);
+  if ('aiEnabled' in patch) {
+    if (patch.aiEnabled) {
+      if (hasKey()) applySettings({ aiEnabled: true });
+      else openSetupWindow();
+    } else {
+      applySettings({ aiEnabled: false });
+    }
+  }
+}
+
+function savePetNameFromUi(mob, raw) {
+  if (!MOBS[mob]) return;
+  const cleaned = cleanPetName(typeof raw === 'string' ? raw : '');
+  const petNames = { ...(settings.petNames || {}) };
+  if (cleaned) petNames[mob] = cleaned;
+  else delete petNames[mob];
+  applySettings({ petNames });
 }
 
 function toggleVisibility() {
   if (!win) return;
-  if (win.isVisible()) {
-    win.hide();
-  } else {
-    win.showInactive();
-  }
-  buildTray();
+  applySettings({ petHidden: !settings.petHidden });
 }
 
 function getTrayIcon() {
@@ -295,43 +357,8 @@ function buildTray() {
     }
   }
   tray.setToolTip(petName() ? `Pockito: ${petName()}` : 'Pockito');
-  const isVisible = win ? win.isVisible() : true;
+  const isVisible = !settings.petHidden;
   const asleep = ASLEEP.has(petState);
-  const radio = (label, key, value) => ({ label, type: 'radio', checked: settings[key] === value, click: () => applySettings({ [key]: value }) });
-
-  const aiMenuItems = [
-    {
-      label: 'Use AI features',
-      type: 'checkbox',
-      checked: !!settings.aiEnabled,
-      click: (i) => {
-        if (i.checked) {
-          if (hasKey()) {
-            applySettings({ aiEnabled: true });
-          } else {
-            openSetupWindow();
-          }
-        } else {
-          applySettings({ aiEnabled: false });
-        }
-      },
-    },
-    {
-      label: 'Change API key…',
-      click: () => openSetupWindow(),
-    },
-    {
-      label: 'Remove API key…',
-      click: () => {
-        deleteKey();
-        applySettings({ aiEnabled: false });
-      },
-    },
-    ...(settings.aiEnabled ? [
-      { type: 'separator' },
-      { label: 'Chat', click: () => openChatPanel() },
-    ] : []),
-  ];
 
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: isVisible ? 'Hide Pockito' : 'Show Pockito', click: () => toggleVisibility() },
@@ -340,27 +367,7 @@ function buildTray() {
     { label: 'Dance', click: () => command('trigger', { name: 'dance' }), enabled: !asleep },
     { label: 'Wave', click: () => command('trigger', { name: 'wave' }), enabled: !asleep },
     { type: 'separator' },
-    { label: 'Wanders around', type: 'checkbox', checked: settings.autoWalk, click: (i) => applySettings({ autoWalk: i.checked }) },
-    {
-      label: 'Pet',
-      submenu: Object.entries(MOBS).map(([key, label]) => radio(settings.petNames?.[key] ? `${settings.petNames[key]} (${label})` : label, 'mob', key)),
-    },
-    { label: petName() ? `Rename ${petName()}…` : 'Name your pet…', click: () => openNameWindow() },
-    {
-      label: 'Size',
-      submenu: Object.entries(SIZES).map(([name, px]) => radio(name[0].toUpperCase() + name.slice(1), 'petSize', px)),
-    },
-    {
-      label: 'Sleep when idle',
-      submenu: [radio('Never', 'idleSleepMin', 0), radio('After 2 min', 'idleSleepMin', 2), radio('After 5 min', 'idleSleepMin', 5), radio('After 15 min', 'idleSleepMin', 15)],
-    },
-    { label: 'Open at login', type: 'checkbox', checked: settings.openAtLogin, click: (i) => applySettings({ openAtLogin: i.checked }) },
-    { label: 'Show notch panel', type: 'checkbox', checked: settings.notchEnabled, click: (i) => applySettings({ notchEnabled: i.checked }) },
-    { type: 'separator' },
-    {
-      label: 'AI features',
-      submenu: aiMenuItems,
-    },
+    { label: 'Settings…', click: () => openSettingsWindow() },
     { type: 'separator' },
     ...updateMenuItems(),
     { label: 'Quit Pockito', click: () => app.quit() },
@@ -382,10 +389,11 @@ function pollIdle() {
 // IPC Handlers: Settings & Pet Window
 ipcMain.handle('settings:get', () => settings);
 ipcMain.on('settings:set', (_e, patch) => {
+  if (!patch || typeof patch !== 'object') return;
   const sanitized = { ...patch };
   delete sanitized.aiEnabled;
   delete sanitized.petNames; // names are only changed through the name window
-  applySettings(sanitized);
+  applySettingsPatch(sanitized);
 });
 ipcMain.on('pointer:over', (_e, over) => {
   if (captureActive) return;
@@ -418,6 +426,13 @@ ipcMain.on('chat:mode', (event, on) => {
     attachmentsMap.clear();
   }
   win.setBounds(stripBounds());
+  // With the pet hidden, the window exists only while the standalone chat is open.
+  if (settings.petHidden) {
+    if (chatOpen) {
+      win.show();
+      win.focus();
+    } else win.hide();
+  }
 });
 
 // IPC Handlers: Setup Window Resize to Fit Content
@@ -505,52 +520,54 @@ ipcMain.on('chat:open-request', (_e, options) => {
   openChatPanel(options);
 });
 
-// IPC Handlers: Chat Message
-ipcMain.handle('chat:send', async (event, { text, attachmentId }) => {
-  if (!win || event.sender.id !== win.webContents.id) throw new Error('Unauthorized');
+function formatAiError(err) {
+  if (err.status === 401) {
+    openSetupWindow('Your Groq API key was rejected (401). Please update your key.');
+  } else if (err.status === 429) {
+    openSetupWindow('Groq rate limit reached (429). Limits apply across your entire account.');
+  }
+
+  let friendlyError = 'Something went wrong. Please try again.';
+  if (err.status === 429) {
+    friendlyError = 'I need a little rest (rate limited).';
+  } else if (err.status === 401) {
+    friendlyError = 'Your Groq API key was rejected. Please check your key in settings.';
+  } else if (err.status === 404 || /model/i.test(err.message || '')) {
+    friendlyError = "I couldn't find an available AI model for your key right now.";
+  } else if (err.status === 0 || err.name === 'AbortError') {
+    friendlyError = "Couldn't reach Groq. Please check your internet connection.";
+  } else if (err.message && !err.message.includes('HTTP') && !err.message.includes('llama') && !err.message.includes('gpt-oss') && !err.message.includes('json')) {
+    friendlyError = err.message;
+  }
+
+  return {
+    error: friendlyError,
+    status: err.status || 0,
+  };
+}
+
+async function runChatRequest({ text, attachmentId }, runner) {
   if (!settings.aiEnabled || !hasKey()) {
     openSetupWindow('Please configure your Groq API key first.');
     return { error: 'No Groq API key configured.', status: 401 };
   }
 
   const attachment = attachmentId ? attachmentsMap.get(attachmentId) : null;
-  if (attachmentId) {
-    attachmentsMap.delete(attachmentId); // Cleaned up immediately after sending
-  }
-
   try {
-    const reply = await chat({
-      userText: text || '',
-      attachment,
-      mobName: settings.mob,
-      petName: petName(),
-    });
+    const reply = await runner(text || '', attachment);
+    if (attachmentId) attachmentsMap.delete(attachmentId);
     return reply;
   } catch (err) {
-    if (err.status === 401) {
-      openSetupWindow('Your Groq API key was rejected (401). Please update your key.');
-    } else if (err.status === 429) {
-      openSetupWindow('Groq rate limit reached (429). Limits apply across your entire account.');
-    }
-
-    let friendlyError = 'Something went wrong. Please try again.';
-    if (err.status === 429) {
-      friendlyError = 'I need a little rest (rate limited).';
-    } else if (err.status === 401) {
-      friendlyError = 'Your Groq API key was rejected. Please check your key in settings.';
-    } else if (err.status === 404 || /model/i.test(err.message || '')) {
-      friendlyError = "I couldn't find an available AI model for your key right now.";
-    } else if (err.status === 0 || err.name === 'AbortError') {
-      friendlyError = "Couldn't reach Groq. Please check your internet connection.";
-    } else if (err.message && !err.message.includes('HTTP') && !err.message.includes('llama') && !err.message.includes('gpt-oss') && !err.message.includes('json')) {
-      friendlyError = err.message;
-    }
-
-    return {
-      error: friendlyError,
-      status: err.status || 0,
-    };
+    return formatAiError(err);
   }
+}
+
+// IPC Handlers: Chat Message
+ipcMain.handle('chat:send', async (event, payload) => {
+  if (!win || event.sender.id !== win.webContents.id) throw new Error('Unauthorized');
+  return runChatRequest(payload || {}, (userText, attachment) =>
+    chat({ userText, attachment, mobName: settings.mob, petName: petName() }),
+  );
 });
 
 ipcMain.on('chat:delete-attachment', (_event, id) => {
@@ -884,12 +901,11 @@ ipcMain.handle('system:open-external', (_e, url) => {
 });
 
 // IPC Handlers: File Attachments
-ipcMain.handle('chat:pick-file', async (event) => {
-  if (!win || event.sender.id !== win.webContents.id) throw new Error('Unauthorized');
+async function pickAttachmentForWindow(parentWin) {
   isSuspended = true;
 
   try {
-    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    const { canceled, filePaths } = await dialog.showOpenDialog(parentWin, {
       title: 'Attach file',
       properties: ['openFile'],
       filters: [
@@ -1018,14 +1034,55 @@ ipcMain.handle('chat:pick-file', async (event) => {
   } finally {
     isSuspended = false;
   }
+}
+
+ipcMain.handle('chat:pick-file', async (event) => {
+  if (!win || event.sender.id !== win.webContents.id) throw new Error('Unauthorized');
+  return pickAttachmentForWindow(win);
 });
 
 app.whenReady().then(() => {
   if (app.dock) app.dock.hide();
   createWindow();
   buildTray();
-  initUpdater(buildTray);
-  initNotch({ popUpTrayMenu: () => tray?.popUpContextMenu() });
+  initSettingsWindow({
+    getState: settingsUiState,
+    apply: applySettingsPatch,
+    saveName: savePetNameFromUi,
+    deleteAIKey: () => {
+      deleteKey();
+      applySettings({ aiEnabled: false });
+    },
+    openSetup: () => openSetupWindow(),
+    openChat: () => openChatPanel(),
+    checkUpdates: () => checkForUpdates(true),
+    openReleases,
+    installUpdate,
+  });
+  initNotchChatWindow({
+    getState: () => ({
+      ai: { hasKey: hasKey(), enabled: !!settings.aiEnabled },
+      accent: notchColor(settings.notchColor),
+    }),
+    send: (payload) => runChatRequest(payload || {}, (userText, attachment) => chatNotch({ userText, attachment })),
+    pickFile: (parentWin) => pickAttachmentForWindow(parentWin),
+    deleteAttachment: (id) => attachmentsMap.delete(id),
+    clear: () => clearNotchTranscript(),
+    openSetup: () => openSetupWindow(),
+  });
+  initUpdater(() => {
+    buildTray();
+    broadcastSettings();
+    broadcastNotchChat();
+  });
+  initNotch({
+    popUpTrayMenu: () => openSettingsWindow(),
+    openNotchChat: () => openNotchChatWindow(),
+    hideSettings: hideSettingsWindow,
+    getNotchColor: () => settings.notchColor,
+    getNotchPosition: () => ({ x: settings.notchX, displayId: settings.notchDisplayId }),
+    setNotchPosition: (x, displayId) => applySettings({ notchX: x, notchDisplayId: displayId }),
+  });
   setNotchEnabled(settings.notchEnabled);
   setInterval(pollIdle, IDLE_POLL_MS);
   screen.on('display-metrics-changed', () => {
@@ -1045,9 +1102,7 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => app.quit());
 app.on('second-instance', () => {
   if (win) {
-    if (!win.isVisible()) {
-      win.showInactive();
-    }
-    buildTray();
+    if (settings.petHidden) applySettings({ petHidden: false });
+    else buildTray();
   }
 });

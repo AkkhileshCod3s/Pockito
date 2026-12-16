@@ -1,0 +1,29 @@
+// Bluetooth device enumeration, connection state, connect/disconnect.
+export function createBluetooth(bridge) {
+  const unavailable = () => ({ ok: false, error: 'System bridge unavailable' });
+  return {
+    async getState() {
+      if (!bridge.child || bridge.stopped) return unavailable();
+      return bridge.request('bt:state');
+    },
+    async list(scan = false) {
+      if (!bridge.child || bridge.stopped) return unavailable();
+      return bridge.request('bt:list', { scan: !!scan }, 16000);
+    },
+    async connect(device) {
+      if (!bridge.child || bridge.stopped) return unavailable();
+      return bridge.request('bt:connect', {
+        id: device?.id || '',
+        address: device?.address || '',
+        paired: !!device?.paired,
+      }, 18000);
+    },
+    async disconnect(device) {
+      if (!bridge.child || bridge.stopped) return unavailable();
+      return bridge.request('bt:disconnect', {
+        id: device?.id || '',
+        address: device?.address || '',
+      }, 12000);
+    },
+  };
+}

@@ -36,6 +36,7 @@ const GREETINGS = [
   (name) => `${name} is happy you're here!`,
 ];
 setTimeout(() => {
+  if (settings.petHidden) return;
   const name = settings.petNames?.[mobName] || 'buddy';
   const greeting = GREETINGS[Math.floor(Math.random() * GREETINGS.length)](name);
   bubble.say(greeting);
@@ -68,10 +69,19 @@ function updatePlacement() {
 const loop = new Loop((dt, t) => {
   if (settings.mob !== mobName) applyMob(settings.mob);
   updatePlacement();
+  // Pet hidden: the window may still be alive to host the standalone chat,
+  // so keep the loop running but render no character, shadow or bubble.
+  const hidden = !!settings.petHidden;
+  character.mob.root.visible = !hidden;
+  if (hidden) {
+    stage.setShadowStrength(0);
+    bubble.hide();
+    if (menu.isOpen) menu.close();
+  }
   director.update(dt);
   character.update(dt, t);
   chatPanel.update();
-  bubble.update();
+  if (!hidden) bubble.update();
   stage.render();
 });
 loop.start();
