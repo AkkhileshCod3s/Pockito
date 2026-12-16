@@ -18,7 +18,7 @@ import {
 } from 'electron';
 import { MOBS, SIZES, MAX_PET_NAME, cleanPetName, loadSettings, saveSettings } from './settings.js';
 import { initNotch, setNotchEnabled, repositionNotch, setNotchColor } from './notch.js';
-import { NOTCH_COLORS, notchColor } from '../src/shared/notchColors.js';
+import { NOTCH_COLORS, notchColor } from './notchColors.js';
 import { initUpdater, updateMenuItems, updaterState, checkForUpdates, openReleases, installUpdate } from './updater.js';
 import { initSettingsWindow, openSettingsWindow, hideSettingsWindow, broadcastSettings } from './settings-window.js';
 import { initNotchChatWindow, openNotchChatWindow, broadcastNotchChat } from './notch-chat-window.js';
