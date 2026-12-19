@@ -134,14 +134,23 @@ export function create(ctx) {
 
   function tick() {
     const dur = getDuration(media);
-    if (!media || !media.title) { posEl.textContent = '0:00'; if (!seeking) seek.value = 0; paintRange(seek); return; }
+    if (!media || !media.title) {
+      if (posEl.textContent !== '0:00') posEl.textContent = '0:00';
+      if (!seeking && seek.value !== '0') { seek.value = 0; paintRange(seek); }
+      return;
+    }
     const p = currentPos();
-    posEl.textContent = fmtTime(p);
-    if (!seeking && dur > 0) seek.value = (p / dur) * 100;
-    paintRange(seek);
+    const formatted = fmtTime(p);
+    if (posEl.textContent !== formatted) posEl.textContent = formatted;
+    if (!seeking && dur > 0) {
+      seek.value = (p / dur) * 100;
+      paintRange(seek);
+    }
   }
 
-  const ticker = setInterval(tick, 500);
+  const ticker = setInterval(() => {
+    if (media && isPlaying(media)) tick();
+  }, 500);
 
   el.querySelectorAll('[data-act]').forEach((btn) => {
     btn.addEventListener('click', async () => {

@@ -21,6 +21,16 @@ export function cleanPetName(raw) {
   return /[\p{L}\p{N}]/u.test(name) ? name : '';
 }
 
+export const DEFAULT_NOTCH_ACCENT = '#4da3ff';
+
+export function cleanHexColor(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toLowerCase();
+  if (/^[0-9a-fA-F]{6}$/.test(s)) return `#${s.toLowerCase()}`;
+  return null;
+}
+
 export const DEFAULTS = {
   mob: 'bluefish',
   petSize: SIZES.medium,
@@ -30,6 +40,7 @@ export const DEFAULTS = {
   openAtLogin: false,
   aiEnabled: false,
   notchEnabled: true,
+  notchAccent: DEFAULT_NOTCH_ACCENT,
   petHidden: false,
   petNames: {}, // one custom name per pet, e.g. { bluefish: 'Bubbles' }
 };
@@ -73,6 +84,7 @@ export function loadSettings() {
   settings.petNames = names;
   // Move users who saved an old size preset onto the matching new one.
   if (OLD_SIZES[settings.petSize]) settings.petSize = SIZES[OLD_SIZES[settings.petSize]];
+  settings.notchAccent = cleanHexColor(settings.notchAccent) || DEFAULT_NOTCH_ACCENT;
   return settings;
 }
 

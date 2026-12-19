@@ -21,7 +21,7 @@ export function createToggles(bridge) {
       if (!['wifi', 'bluetooth', 'dnd'].includes(kind)) {
         return { ok: false, error: 'This toggle is not available on Windows' };
       }
-      return bridge.request('toggle:set', { kind, on: !!on });
+      return bridge.request('toggle:set', { kind, on: !!on }, 12000, 1, true);
     },
   };
 }

@@ -111,19 +111,49 @@ export function create(ctx) {
 
   /* ---------- tiles ---------- */
   const tilesEl = $('.qc-tiles');
+  const tileEls = new Map();
+  const tileState = new Map();
+  const TILE_IDS = ['wifi', 'bluetooth', 'airplane', 'saver', 'dnd', 'captions', 'access', 'battery'];
 
-  function tileHtml(id, icon, label, sub, on, opts = {}) {
-    const cls = ['qc-tile', on ? 'is-on' : '', opts.unsupported ? 'is-unsupported' : '', opts.busy ? 'is-busy' : ''].join(' ');
-    return `<button class="${cls}" data-tile="${id}" title="${esc(opts.reason || '')}">
-      <span class="qc-tile__icon">${opts.busy ? '<span class="spinner"></span>' : icon}</span>
-      <span class="qc-tile__label">${esc(label)}</span>
-      <span class="qc-tile__sub">${esc(sub)}</span>
-    </button>`;
+  function ensureTileEls() {
+    if (tileEls.size) return;
+    for (const id of TILE_IDS) {
+      const btn = document.createElement('button');
+      btn.className = 'qc-tile';
+      btn.dataset.tile = id;
+      btn.innerHTML = '<span class="qc-tile__icon"></span><span class="qc-tile__label"></span><span class="qc-tile__sub"></span>';
+      btn.addEventListener('click', () => onTile(id));
+      tilesEl.appendChild(btn);
+      tileEls.set(id, {
+        btn,
+        icon: btn.querySelector('.qc-tile__icon'),
+        label: btn.querySelector('.qc-tile__label'),
+        sub: btn.querySelector('.qc-tile__sub'),
+      });
+    }
+  }
+
+  function updateTile(id, icon, label, sub, on, opts = {}) {
+    const refs = tileEls.get(id);
+    if (!refs) return;
+    const reason = opts.reason || '';
+    const iconHtml = opts.busy ? '<span class="spinner"></span>' : icon;
+    const sig = `${!!on}|${!!opts.unsupported}|${!!opts.busy}|${label}|${sub}|${reason}|${iconHtml}`;
+    if (tileState.get(id) === sig) return;
+    tileState.set(id, sig);
+    refs.btn.classList.toggle('is-on', !!on);
+    refs.btn.classList.toggle('is-unsupported', !!opts.unsupported);
+    refs.btn.classList.toggle('is-busy', !!opts.busy);
+    if (refs.btn.title !== reason) refs.btn.title = reason;
+    if (refs.icon.innerHTML !== iconHtml) refs.icon.innerHTML = iconHtml;
+    if (refs.label.textContent !== label) refs.label.textContent = label;
+    if (refs.sub.textContent !== sub) refs.sub.textContent = sub;
   }
 
   let busyTile = null;
 
   function renderTiles() {
+    ensureTileEls();
     const t = ctx.state.toggles || {};
     const net = ctx.state.network || {};
     const bt = ctx.state.bluetooth || {};
@@ -149,17 +179,14 @@ export function create(ctx) {
     const saverSub = batErr && !bat.present ? 'unavailable' : !bat.present ? 'No battery' : (bat.saverOn ? 'On' : (pct != null ? `${pct}%${bat.charging ? ' · charging' : ''}` : 'Off'));
     const batSub = batErr && !bat.present ? 'unavailable' : bat.present ? `${pct != null ? `${pct}%` : '—'}${bat.charging ? ' · charging' : bat.minutes ? ` · ~${Math.floor(bat.minutes / 60)}h ${bat.minutes % 60}m` : ''}` : 'AC power';
 
-    tilesEl.innerHTML = [
-      tileHtml('wifi', net.ethernet && !net.ssid ? ICONS.ethernet : ICONS.wifi, 'Wi-Fi', wifiSub, wifi.on && wifi.supported, { unsupported: wifiUnavail, reason: wifi.reason || wifiErr, busy: busyTile === 'wifi' }),
-      tileHtml('bluetooth', ICONS.bluetooth, 'Bluetooth', btSub, bluetooth.on && bluetooth.supported, { unsupported: btUnavail, reason: bluetooth.reason || btErr, busy: busyTile === 'bluetooth' }),
-      tileHtml('airplane', ICONS.plane, 'Airplane mode', 'Opens Settings', false, { unsupported: true, reason: 'No stable Windows API — opens the Settings page instead' }),
-      tileHtml('saver', ICONS.leaf, 'Energy saver', saverSub, !!bat.saverOn, { unsupported: saverUnavail, reason: bat.saverReason || batErr, busy: busyTile === 'saver' }),
-      tileHtml('dnd', ICONS.bell, 'Do not disturb', dnd.supported ? (dnd.on ? 'On' : 'Off') : 'unavailable', dnd.on && dnd.supported, { unsupported: dndUnavail, reason: dnd.reason || dndErr, busy: busyTile === 'dnd' }),
-      tileHtml('captions', ICONS.captions, 'Live captions', 'Win + Ctrl + L', false, { busy: busyTile === 'captions' }),
-      tileHtml('access', ICONS.access, 'Accessibility', 'Opens Settings', false, {}),
-      tileHtml('battery', bat.charging ? ICONS.bolt : ICONS.battery, 'Battery', batSub, !!bat.charging, { unsupported: !bat.present || (!!batErr && bat.present === undefined), reason: batErr }),
-    ].join('');
-    tilesEl.querySelectorAll('.qc-tile').forEach((btn) => btn.addEventListener('click', () => onTile(btn.dataset.tile)));
+    updateTile('wifi', net.ethernet && !net.ssid ? ICONS.ethernet : ICONS.wifi, 'Wi-Fi', wifiSub, wifi.on && wifi.supported, { unsupported: wifiUnavail, reason: wifi.reason || wifiErr, busy: busyTile === 'wifi' });
+    updateTile('bluetooth', ICONS.bluetooth, 'Bluetooth', btSub, bluetooth.on && bluetooth.supported, { unsupported: btUnavail, reason: bluetooth.reason || btErr, busy: busyTile === 'bluetooth' });
+    updateTile('airplane', ICONS.plane, 'Airplane mode', 'Opens Settings', false, { unsupported: true, reason: 'No stable Windows API — opens the Settings page instead' });
+    updateTile('saver', ICONS.leaf, 'Energy saver', saverSub, !!bat.saverOn, { unsupported: saverUnavail, reason: bat.saverReason || batErr, busy: busyTile === 'saver' });
+    updateTile('dnd', ICONS.bell, 'Do not disturb', dnd.supported ? (dnd.on ? 'On' : 'Off') : 'unavailable', dnd.on && dnd.supported, { unsupported: dndUnavail, reason: dnd.reason || dndErr, busy: busyTile === 'dnd' });
+    updateTile('captions', ICONS.captions, 'Live captions', 'Win + Ctrl + L', false, { busy: busyTile === 'captions' });
+    updateTile('access', ICONS.access, 'Accessibility', 'Opens Settings', false, {});
+    updateTile('battery', bat.charging ? ICONS.bolt : ICONS.battery, 'Battery', batSub, !!bat.charging, { unsupported: !bat.present || (!!batErr && bat.present === undefined), reason: batErr });
   }
 
   async function onTile(id) {
@@ -186,13 +213,23 @@ export function create(ctx) {
       return;
     }
     if (id === 'wifi' || id === 'bluetooth' || id === 'dnd') {
-      const cur = t[id === 'dnd' ? 'dnd' : id] || {};
+      const cur = t[id] || {};
       if (!cur.supported) { ctx.toast(cur.reason || 'Unavailable on this system'); return; }
       if (cur.canToggle === false) { ctx.toast(cur.reason || 'Windows denied radio access — use Settings'); ctx.host.openSettingsPage(id === 'bluetooth' ? 'ms-settings:bluetooth' : id === 'wifi' ? 'ms-settings:network-wifi' : 'ms-settings:quiethours'); return; }
-      busyTile = id; renderTiles();
-      const res = await ctx.host.setToggle(id, !cur.on);
+      const targetOn = !cur.on;
+      const prevToggles = ctx.state.toggles;
+      // Optimistically flip the tile immediately so the UI feels instant.
+      ctx.state.toggles = { ...(ctx.state.toggles || {}), [id]: { ...cur, on: targetOn } };
+      busyTile = id;
+      renderTiles();
+      const res = await ctx.host.setToggle(id, targetOn);
       busyTile = null;
-      if (!res?.ok) ctx.toast(res?.error || 'Toggle failed');
+      if (res?.ok && res.data) {
+        ctx.state.toggles = { ...(ctx.state.toggles || {}), [id]: res.data };
+      } else {
+        ctx.state.toggles = prevToggles;
+        ctx.toast(res?.error || 'Toggle failed');
+      }
       renderTiles();
     }
   }

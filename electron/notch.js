@@ -81,6 +81,7 @@ function freshState() {
     notifications: [],
     badge: 0,
     hotkeyOk: false,
+    accent: deps?.settingsUiState?.()?.settings?.notchAccent || '#4da3ff',
   };
 }
 state = freshState();
@@ -154,6 +155,16 @@ function setFeatureError(key, errMsg) {
   pushUpdate({ errors });
 }
 
+const lastJson = new Map();
+
+function pushIfChanged(key, value) {
+  let sig;
+  try { sig = JSON.stringify(value); } catch { sig = null; }
+  if (sig != null && lastJson.get(key) === sig) return;
+  if (sig != null) lastJson.set(key, sig);
+  pushUpdate({ [key]: value });
+}
+
 async function refreshVolume() {
   if (!volume || !bridge?.ready || refreshing.has('volume')) return;
   refreshing.add('volume');
@@ -161,7 +172,7 @@ async function refreshVolume() {
     const res = await volume.get();
     if (res.ok) {
       setFeatureError('volume', null);
-      pushUpdate({ volume: res.data });
+      pushIfChanged('volume', res.data);
     } else {
       setFeatureError('volume', res.error || 'unavailable');
     }
@@ -179,7 +190,7 @@ async function refreshBattery() {
       return;
     }
     setFeatureError('battery', null);
-    pushUpdate({ battery: res.data });
+    pushIfChanged('battery', res.data);
     const b = res.data;
     if (b.present && b.discharging && b.percent <= 20 && !lowBatteryAlerted) {
       lowBatteryAlerted = true;
@@ -198,7 +209,7 @@ async function refreshNetwork() {
     const res = await network.get();
     if (res.ok) {
       setFeatureError('network', null);
-      pushUpdate({ network: res.data });
+      pushIfChanged('network', res.data);
     } else {
       setFeatureError('network', res.error || 'unavailable');
     }
@@ -213,7 +224,7 @@ async function refreshBluetooth() {
     const res = await bluetooth.getState();
     if (res.ok) {
       setFeatureError('bluetooth', null);
-      pushUpdate({ bluetooth: res.data });
+      pushIfChanged('bluetooth', res.data);
     } else {
       setFeatureError('bluetooth', res.error || 'unavailable');
     }
@@ -228,7 +239,7 @@ async function refreshToggles() {
     const res = await toggles.getAll();
     if (res.ok) {
       setFeatureError('toggles', null);
-      pushUpdate({ toggles: res.data });
+      pushIfChanged('toggles', res.data);
     } else {
       setFeatureError('toggles', res.error || 'unavailable');
     }
@@ -238,7 +249,10 @@ async function refreshToggles() {
 }
 
 function startServices() {
-  feed = createFeed((items, unread) => pushUpdate({ notifications: items, badge: unread }));
+  feed = createFeed(
+    (items, unread) => pushUpdate({ notifications: items, badge: unread }),
+    (entry) => send('notch:banner', entry)
+  );
   notes = createNotes();
   reminders = createReminders((r) => notify('Reminder', r.label, 'Calendar'));
   reminders.start();
@@ -281,7 +295,7 @@ function startServices() {
       && state.media.title === data.title && state.media.artist === data.artist) {
       data.thumb = state.media.thumb || null;
     }
-    pushUpdate({ media: data });
+    pushIfChanged('media', data);
   })(bridge.onMedia);
   bridge.onDown = (reason) => {
     if (!loggedBridgeFailure) {
@@ -307,11 +321,11 @@ function startServices() {
     });
   }
 
-  timers.push(setInterval(refreshVolume, 5000));
-  timers.push(setInterval(refreshBattery, 30000));
-  timers.push(setInterval(refreshNetwork, 15000));
-  timers.push(setInterval(refreshBluetooth, 15000));
-  timers.push(setInterval(refreshToggles, 10000));
+  timers.push(setInterval(refreshVolume, 10000));
+  timers.push(setInterval(refreshBattery, 45000));
+  timers.push(setInterval(refreshNetwork, 30000));
+  timers.push(setInterval(refreshBluetooth, 30000));
+  timers.push(setInterval(refreshToggles, 20000));
 
   feed.emit();
 }
@@ -423,9 +437,16 @@ function registerIpc() {
   ipcMain.handle('notch:toggle-set', async (e, kind, on) => {
     if (!fromNotch(e) || !toggles) return { ok: false, error: 'Unavailable' };
     const res = await toggles.set(kind, on);
-    await refreshToggles();
-    if (kind === 'wifi') await refreshNetwork();
-    if (kind === 'bluetooth') await refreshBluetooth();
+    if (res.ok && res.data && ['wifi', 'bluetooth', 'dnd'].includes(kind)) {
+      const nextToggles = { ...(state.toggles || {}), [kind]: res.data };
+      pushIfChanged('toggles', nextToggles);
+      // Run slow network/device state refresh asynchronously after returning so the
+      // toggle itself feels immediate and is never blocked by a scan.
+      if (kind === 'wifi') setTimeout(() => { refreshNetwork(); }, 600);
+      if (kind === 'bluetooth') setTimeout(() => { refreshBluetooth(); }, 600);
+    } else if (!res.ok) {
+      setTimeout(() => { refreshToggles(); }, 200);
+    }
     return res;
   });
 
@@ -792,7 +813,12 @@ export function initNotch(options) {
 
 export function broadcastNotchSettings() {
   if (!deps?.settingsUiState) return;
-  send('notch:settings-state', deps.settingsUiState());
+  const ui = deps.settingsUiState();
+  const accent = ui?.settings?.notchAccent;
+  if (accent && accent !== state.accent) {
+    pushUpdate({ accent });
+  }
+  send('notch:settings-state', ui);
 }
 
 export function openNotchSettings() {
@@ -815,6 +841,7 @@ export function setNotchEnabled(on) {
     expanded = false;
     loggedBridgeFailure = false;
     refreshing.clear();
+    lastJson.clear();
     const bounds = centeredBounds();
     lowBatteryAlerted = false;
 
@@ -887,6 +914,7 @@ export function setNotchEnabled(on) {
     expanded = false;
     loggedBridgeFailure = false;
     refreshing.clear();
+    lastJson.clear();
     if (!w.isDestroyed()) w.destroy();
     console.log('[Notch] panel disabled, services stopped');
   }

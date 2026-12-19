@@ -148,12 +148,14 @@ export class PsBridge {
     }
   }
 
-  enqueue(cmd, extra = {}, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  enqueue(cmd, extra = {}, timeoutMs = DEFAULT_TIMEOUT_MS, priority = false) {
     if (!this.child || this.stopped) {
       return Promise.resolve({ ok: false, error: 'System bridge unavailable' });
     }
     return new Promise((resolve) => {
-      this.queue.push({ cmd, extra, timeoutMs, resolve });
+      const item = { cmd, extra, timeoutMs, resolve };
+      if (priority) this.queue.unshift(item);
+      else this.queue.push(item);
       this.pump();
     });
   }
@@ -179,7 +181,7 @@ export class PsBridge {
     this.onDown?.(reason);
   }
 
-  async request(cmd, extra = {}, timeoutMs = DEFAULT_TIMEOUT_MS, retries = 1) {
+  async request(cmd, extra = {}, timeoutMs = DEFAULT_TIMEOUT_MS, retries = 1, priority = false) {
     if (!this.child || this.stopped) {
       return { ok: false, error: 'System bridge unavailable' };
     }
@@ -188,13 +190,13 @@ export class PsBridge {
       return { ok: false, error: this.stopped ? 'System bridge unavailable' : 'System bridge timed out while starting' };
     }
 
-    let res = await this.enqueue(cmd, extra, timeoutMs);
+    let res = await this.enqueue(cmd, extra, timeoutMs, priority);
     if (!res.ok && res.timedOut && retries > 0 && this.child && !this.stopped) {
       await new Promise((r) => setTimeout(r, 300));
       if (!this.child || this.stopped) {
         return { ok: false, error: 'System bridge unavailable' };
       }
-      res = await this.enqueue(cmd, extra, timeoutMs);
+      res = await this.enqueue(cmd, extra, timeoutMs, priority);
     }
     return res.timedOut ? { ok: false, error: res.error } : res;
   }

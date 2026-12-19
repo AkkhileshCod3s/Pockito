@@ -106,6 +106,27 @@ export function create(ctx) {
           <div class="set-row__label"><div class="set-row__title">Enable notch panel</div><div class="set-row__desc">The glass control panel at the top of your screen</div></div>
           ${switchHtml('set-notch', s.notchEnabled)}
         </div>
+        <div class="set-field">
+          <div class="set-field__label"><span>Button accent color</span><span class="set-range-val" id="set-accent-preview">${esc(s.notchAccent || '#4da3ff')}</span></div>
+          <div class="cp" id="set-cp">
+            <div class="cp-sv" id="cp-sv">
+              <div class="cp-sv__white"></div>
+              <div class="cp-sv__black"></div>
+              <span class="cp-sv__thumb" id="cp-sv-thumb"></span>
+            </div>
+            <div class="cp-side">
+              <div class="cp-hue" id="cp-hue">
+                <span class="cp-hue__thumb" id="cp-hue-thumb"></span>
+              </div>
+              <div class="cp-controls">
+                <span class="cp-swatch" id="cp-swatch"></span>
+                <input type="text" class="set-input cp-hex" id="set-accent-hex" maxlength="7" value="${esc(s.notchAccent || '#4da3ff')}" placeholder="#4da3ff" spellcheck="false">
+                <button class="btn btn--sm" id="set-accent-reset" title="Reset to default blue">Reset</button>
+              </div>
+            </div>
+          </div>
+          <div class="set-hint">Applies to control buttons and active tiles inside the notch panel only.</div>
+        </div>
       </div>
 
       <div class="set-card">
@@ -210,6 +231,137 @@ export function create(ctx) {
     $('set-chat').addEventListener('click', () => host.settingsOpenChat());
 
     $('set-notch').addEventListener('change', (e) => set({ notchEnabled: e.target.checked }));
+
+    const svEl = $('cp-sv');
+    const svThumb = $('cp-sv-thumb');
+    const hueEl = $('cp-hue');
+    const hueThumb = $('cp-hue-thumb');
+    const swatchEl = $('cp-swatch');
+    const accentHex = $('set-accent-hex');
+    const accentPreview = $('set-accent-preview');
+
+    const clamp01 = (n) => Math.max(0, Math.min(1, n));
+    const normalizeHex = (raw) => {
+      const s = String(raw || '').trim();
+      if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toLowerCase();
+      if (/^[0-9a-fA-F]{6}$/.test(s)) return `#${s.toLowerCase()}`;
+      return null;
+    };
+    const hexToRgb = (hex) => [
+      parseInt(hex.slice(1, 3), 16),
+      parseInt(hex.slice(3, 5), 16),
+      parseInt(hex.slice(5, 7), 16),
+    ];
+    const rgbToHex = (r, g, b) => '#' + [r, g, b].map((n) => Math.round(n).toString(16).padStart(2, '0')).join('');
+    const rgbToHsv = (r, g, b) => {
+      r /= 255; g /= 255; b /= 255;
+      const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+      let h = 0;
+      if (d !== 0) {
+        if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+        else if (max === g) h = ((b - r) / d + 2) / 6;
+        else h = ((r - g) / d + 4) / 6;
+      }
+      return { h: h * 360, s: max === 0 ? 0 : d / max, v: max };
+    };
+    const hsvToRgb = (h, s, v) => {
+      const c = v * s;
+      const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+      const m = v - c;
+      let rp = 0, gp = 0, bp = 0;
+      if (h < 60) [rp, gp, bp] = [c, x, 0];
+      else if (h < 120) [rp, gp, bp] = [x, c, 0];
+      else if (h < 180) [rp, gp, bp] = [0, c, x];
+      else if (h < 240) [rp, gp, bp] = [0, x, c];
+      else if (h < 300) [rp, gp, bp] = [x, 0, c];
+      else [rp, gp, bp] = [c, 0, x];
+      return [(rp + m) * 255, (gp + m) * 255, (bp + m) * 255];
+    };
+
+    const initialHex = normalizeHex(state.settings.notchAccent) || '#4da3ff';
+    let hsv = rgbToHsv(...hexToRgb(initialHex));
+
+    const paintPicker = (applyLive) => {
+      const [r, g, b] = hsvToRgb(hsv.h, hsv.s, hsv.v);
+      const hex = rgbToHex(r, g, b);
+      svEl.style.backgroundColor = `hsl(${hsv.h}, 100%, 50%)`;
+      svThumb.style.left = `${hsv.s * 100}%`;
+      svThumb.style.top = `${(1 - hsv.v) * 100}%`;
+      svThumb.style.backgroundColor = hex;
+      hueThumb.style.left = `${(hsv.h / 360) * 100}%`;
+      hueThumb.style.backgroundColor = `hsl(${hsv.h}, 100%, 50%)`;
+      swatchEl.style.backgroundColor = hex;
+      accentHex.value = hex;
+      accentPreview.textContent = hex;
+      if (applyLive) ctx.setAccent?.(hex);
+      return hex;
+    };
+    paintPicker(false);
+
+    const bindDrag = (target, onMove, onEnd) => {
+      let dragging = false;
+      const handle = (e) => {
+        const rect = target.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        onMove(clamp01((e.clientX - rect.left) / rect.width), clamp01((e.clientY - rect.top) / rect.height));
+      };
+      target.addEventListener('pointerdown', (e) => {
+        dragging = true;
+        target.setPointerCapture?.(e.pointerId);
+        handle(e);
+      });
+      target.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        handle(e);
+      });
+      const finish = (e) => {
+        if (!dragging) return;
+        dragging = false;
+        handle(e);
+        onEnd?.();
+      };
+      target.addEventListener('pointerup', finish);
+      target.addEventListener('pointercancel', finish);
+    };
+
+    bindDrag(
+      svEl,
+      (x, y) => { hsv.s = x; hsv.v = 1 - y; paintPicker(true); },
+      () => { const hex = paintPicker(true); set({ notchAccent: hex }); }
+    );
+    bindDrag(
+      hueEl,
+      (x) => { hsv.h = x * 360; paintPicker(true); },
+      () => { const hex = paintPicker(true); set({ notchAccent: hex }); }
+    );
+
+    accentHex.addEventListener('input', () => {
+      const hex = normalizeHex(accentHex.value);
+      if (hex) {
+        hsv = rgbToHsv(...hexToRgb(hex));
+        paintPicker(true);
+      }
+    });
+    const commitHex = () => {
+      const hex = normalizeHex(accentHex.value);
+      if (!hex) {
+        const fallback = normalizeHex(state.settings.notchAccent) || '#4da3ff';
+        hsv = rgbToHsv(...hexToRgb(fallback));
+        paintPicker(true);
+        ctx.toast('Enter a 6-digit hex color like #4da3ff');
+        return;
+      }
+      hsv = rgbToHsv(...hexToRgb(hex));
+      paintPicker(true);
+      set({ notchAccent: hex });
+    };
+    accentHex.addEventListener('change', commitHex);
+    accentHex.addEventListener('keydown', (e) => { if (e.key === 'Enter') commitHex(); });
+    $('set-accent-reset').addEventListener('click', () => {
+      hsv = rgbToHsv(...hexToRgb('#4da3ff'));
+      paintPicker(true);
+      set({ notchAccent: '#4da3ff' }, 'Accent color reset');
+    });
 
     $('set-update-btn').addEventListener('click', () => {
       const u = state.update || { state: 'idle' };

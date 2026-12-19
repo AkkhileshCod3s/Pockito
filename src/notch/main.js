@@ -37,7 +37,7 @@ const TABS = [
 let state = {
   caps: {}, media: null, volume: null, battery: null, network: null,
   bluetooth: null, toggles: null, clipboard: [], shelf: [], notifications: [],
-  badge: 0, hotkeyOk: false,
+  badge: 0, hotkeyOk: false, accent: '#4da3ff',
 };
 
 /* ---------- DOM ---------- */
@@ -49,6 +49,13 @@ root.innerHTML = `
         <span class="pill__time"></span>
         <span class="pill__date"></span>
         <span class="pill__timer" hidden>${ICONS.timer}<b></b></span>
+      </div>
+      <div class="pill__banner" hidden>
+        <span class="pill__banner-icon">${ICONS.bell}</span>
+        <div class="pill__banner-text">
+          <span class="pill__banner-title"></span>
+          <span class="pill__banner-body"></span>
+        </div>
       </div>
       <span class="pill__badge" hidden></span>
     </div>
@@ -128,12 +135,33 @@ const timer = (() => {
   };
 })();
 
+/* ---------- panel accent color ---------- */
+function applyAccent(hex) {
+  if (typeof hex !== 'string') return;
+  const m = hex.trim().match(/^#?([0-9a-fA-F]{6})$/);
+  if (!m) return;
+  const clean = `#${m[1].toLowerCase()}`;
+  const r = parseInt(m[1].slice(0, 2), 16);
+  const g = parseInt(m[1].slice(2, 4), 16);
+  const b = parseInt(m[1].slice(4, 6), 16);
+  const dr = Math.max(0, Math.round(r * 0.78));
+  const dg = Math.max(0, Math.round(g * 0.78));
+  const db = Math.max(0, Math.round(b * 0.78));
+  // Scope to #panel so only control buttons/tiles inside the notch panel recolor —
+  // never the collapsed pill, base glass background, or separate chat panel.
+  panel.style.setProperty('--blue', clean);
+  panel.style.setProperty('--blue-deep', `rgb(${dr}, ${dg}, ${db})`);
+  panel.style.setProperty('--accent-rgb', `${r}, ${g}, ${b}`);
+  panel.style.setProperty('--accent-deep-rgb', `${dr}, ${dg}, ${db}`);
+}
+
 /* ---------- context for tabs ---------- */
 const ctx = {
   host,
   get state() { return state; },
   toast,
   timer,
+  setAccent: (hex) => { state.accent = hex; applyAccent(hex); },
   openTab: (id) => openTab(id),
   collapse: () => collapse(),
 };
@@ -192,6 +220,9 @@ function expand(pin) {
   leaveTimer = null;
   clearTimeout(collapseHideTimer);
   collapseHideTimer = null;
+  // Hovering/opening the full panel cancels any active notification banner resize
+  // so the user smoothly gets the full panel.
+  clearBannerActive();
   if (pin) pinned = true;
   if (!expanded) {
     expanded = true;
@@ -231,7 +262,10 @@ function collapse() {
   host.setExpanded(false);
   collapseHideTimer = setTimeout(() => {
     collapseHideTimer = null;
-    if (!expanded) panel.hidden = true;
+    if (!expanded) {
+      panel.hidden = true;
+      showNextBanner();
+    }
   }, 420);
   setOver(false);
 }
@@ -260,10 +294,15 @@ function pointInEl(el, x, y) {
 }
 
 function hitInteractive(target, clientX, clientY) {
-  const overPill = (target instanceof Node && pill.contains(target)) || pointInEl(pill, clientX, clientY);
-  if (overPill) return { over: true, onPill: true };
-  const overPanel = !panel.hidden && ((target instanceof Node && panel.contains(target)) || pointInEl(panel, clientX, clientY));
-  if (overPanel) return { over: true, onPill: false };
+  if (target instanceof Node) {
+    if (pill.contains(target)) return { over: true, onPill: true };
+    if (!panel.hidden && panel.contains(target)) return { over: true, onPill: false };
+    // Avoid getBoundingClientRect() when panel is open — DOM containment already
+    // handles hit-testing without forcing synchronous layout during clip-path animations.
+    if (expanded && !panel.hidden) return { over: false, onPill: false };
+  }
+  if (pointInEl(pill, clientX, clientY)) return { over: true, onPill: true };
+  if (!panel.hidden && pointInEl(panel, clientX, clientY)) return { over: true, onPill: false };
   return { over: false, onPill: false };
 }
 
@@ -324,17 +363,33 @@ const pillTimerEl = pill.querySelector('.pill__timer');
 const pillTimerVal = pill.querySelector('.pill__timer b');
 const pillBadge = pill.querySelector('.pill__badge');
 
+let lastClockKey = '';
+let lastDateKey = '';
+let lastTimerKey = '';
+
 function renderClock() {
   const now = new Date();
   let hrs = now.getHours();
+  const mins = now.getMinutes();
   const ampm = hrs >= 12 ? 'PM' : 'AM';
-  hrs = hrs % 12 || 12;
-  pillTime.innerHTML = `${hrs}:${String(now.getMinutes()).padStart(2, '0')}<small>${ampm}</small>`;
-  pillDate.textContent = now.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+  const h12 = hrs % 12 || 12;
+  const clockKey = `${h12}:${mins}:${ampm}`;
+  if (clockKey !== lastClockKey) {
+    lastClockKey = clockKey;
+    pillTime.innerHTML = `${h12}:${String(mins).padStart(2, '0')}<small>${ampm}</small>`;
+  }
+  const dateKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+  if (dateKey !== lastDateKey) {
+    lastDateKey = dateKey;
+    pillDate.textContent = now.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+  }
 }
 
 function renderPillTimer() {
   const t = timer.status();
+  const key = t.running ? `1:${Math.ceil(t.remainingSec)}:${t.paused ? 1 : 0}` : '0';
+  if (key === lastTimerKey) return;
+  lastTimerKey = key;
   pillTimerEl.hidden = !t.running;
   pillDate.hidden = t.running;
   if (t.running) {
@@ -343,13 +398,76 @@ function renderPillTimer() {
   }
 }
 
+const pillInner = pill.querySelector('.pill__inner');
+const pillBanner = pill.querySelector('.pill__banner');
+const pillBannerIcon = pill.querySelector('.pill__banner-icon');
+const pillBannerTitle = pill.querySelector('.pill__banner-title');
+const pillBannerBody = pill.querySelector('.pill__banner-body');
+
+const bannerQueue = [];
+let bannerTimer = null;
+let bannerActive = false;
+
+function bannerIconFor(app) {
+  const k = String(app || '').toLowerCase();
+  if (k === 'calendar' || k === 'reminder') return ICONS.calendar;
+  if (k === 'timer') return ICONS.timer;
+  if (k === 'battery') return ICONS.bolt;
+  return ICONS.bell;
+}
+
+function clearBannerActive() {
+  clearTimeout(bannerTimer);
+  bannerTimer = null;
+  if (!bannerActive) return;
+  bannerActive = false;
+  pill.classList.remove('is-banner');
+  pillBanner.hidden = true;
+  pillInner.hidden = false;
+}
+
+function showNextBanner() {
+  if (bannerActive || expanded || !bannerQueue.length) return;
+  const item = bannerQueue.shift();
+  bannerActive = true;
+  pillBannerIcon.innerHTML = bannerIconFor(item.app);
+  pillBannerTitle.textContent = item.title || 'Notification';
+  pillBannerBody.textContent = item.body || '';
+  pillBannerBody.hidden = !item.body;
+  pillInner.hidden = true;
+  pillBanner.hidden = false;
+  pill.classList.add('is-banner');
+  bannerTimer = setTimeout(() => {
+    bannerTimer = null;
+    bannerActive = false;
+    pill.classList.remove('is-banner');
+    setTimeout(() => {
+      if (!bannerActive) {
+        pillBanner.hidden = true;
+        pillInner.hidden = false;
+        showNextBanner();
+      }
+    }, 320);
+  }, 4200);
+}
+
+function queueBanner(item) {
+  if (!item || typeof item !== 'object') return;
+  bannerQueue.push(item);
+  if (bannerQueue.length > 8) bannerQueue.shift();
+  if (!expanded && !bannerActive) showNextBanner();
+}
+
 function renderPillStatus() {
   pillBadge.hidden = !(state.badge > 0);
 }
 
 /* ---------- state sync ---------- */
+host.onBanner?.((item) => queueBanner(item));
+
 host.onUpdate((patch) => {
   Object.assign(state, patch);
+  if ('accent' in patch) applyAccent(patch.accent);
   renderPillStatus();
   if (activeTab) {
     try { activeTab.onState(patch); } catch (err) { console.error('[Notch] tab state error', err); }
@@ -393,10 +511,10 @@ document.addEventListener('drop', (e) => {
     const s = await host.getState();
     if (s) state = s;
   } catch {}
+  if (state.accent) applyAccent(state.accent);
   renderClock();
   renderPillStatus();
   renderPillTimer();
   setInterval(renderClock, 1000);
-  setInterval(() => timer.tick(), 250);
-  setInterval(renderPillStatus, 5000);
+  setInterval(() => timer.tick(), 1000);
 })();

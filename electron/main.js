@@ -16,7 +16,7 @@ import {
   desktopCapturer,
   systemPreferences,
 } from 'electron';
-import { MOBS, SIZES, MAX_PET_NAME, cleanPetName, loadSettings, saveSettings } from './settings.js';
+import { MOBS, SIZES, MAX_PET_NAME, cleanPetName, cleanHexColor, loadSettings, saveSettings } from './settings.js';
 import { initNotch, setNotchEnabled, repositionNotch, openNotchSettings, broadcastNotchSettings } from './notch.js';
 import { initUpdater, updateMenuItems, updaterState, checkForUpdates, openReleases, installUpdate } from './updater.js';
 import { initNotchChatWindow, openNotchChatWindow, broadcastNotchChat } from './notch-chat-window.js';
@@ -169,6 +169,7 @@ function applySettings(patch) {
   if (settings.petSize !== prevSize) win?.setBounds(stripBounds());
   if ('openAtLogin' in patch) app.setLoginItemSettings({ openAtLogin: settings.openAtLogin });
   if ('notchEnabled' in patch) setNotchEnabled(settings.notchEnabled);
+  if ('notchAccent' in patch) broadcastNotchSettings();
   if ('petHidden' in patch) {
     if (settings.petHidden && !chatOpen) win?.hide();
     else {
@@ -202,6 +203,10 @@ function applySettingsPatch(patch) {
   if (typeof patch.autoWalk === 'boolean') clean.autoWalk = patch.autoWalk;
   if (typeof patch.openAtLogin === 'boolean') clean.openAtLogin = patch.openAtLogin;
   if (typeof patch.notchEnabled === 'boolean') clean.notchEnabled = patch.notchEnabled;
+  if ('notchAccent' in patch) {
+    const hex = cleanHexColor(patch.notchAccent);
+    if (hex) clean.notchAccent = hex;
+  }
   if (typeof patch.petHidden === 'boolean') clean.petHidden = patch.petHidden;
   if (typeof patch.walkSpeed === 'number' && Number.isFinite(patch.walkSpeed)) {
     clean.walkSpeed = Math.min(2, Math.max(0.5, patch.walkSpeed));

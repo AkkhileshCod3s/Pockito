@@ -5,7 +5,7 @@ const MAX_ITEMS = 40;
 // Pockito's own notification feed (timers, reminders, battery, captures…).
 // Windows' notification center cannot be read reliably without a native UWP
 // bridge, so this in-app feed backs the Notifications tab and the pill badge.
-export function createFeed(onChange) {
+export function createFeed(onChange, onAdd) {
   let items = loadStore('feed', []);
   if (!Array.isArray(items)) items = [];
   let nextId = items.reduce((m, i) => Math.max(m, i.id || 0), 0) + 1;
@@ -17,9 +17,11 @@ export function createFeed(onChange) {
     get items() { return items; },
     get unread() { return unread(); },
     add(title, body = '', app = 'Pockito') {
-      items = [{ id: nextId++, title: String(title).slice(0, 120), body: String(body).slice(0, 300), app, time: Date.now(), read: false }, ...items].slice(0, MAX_ITEMS);
+      const entry = { id: nextId++, title: String(title).slice(0, 120), body: String(body).slice(0, 300), app, time: Date.now(), read: false };
+      items = [entry, ...items].slice(0, MAX_ITEMS);
       saveStore('feed', items);
       emit();
+      onAdd?.(entry);
     },
     markAllRead() {
       let changed = false;

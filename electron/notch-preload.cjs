@@ -75,6 +75,7 @@ contextBridge.exposeInMainWorld('notchHost', {
   getPathForFile: (file) => webUtils.getPathForFile(file),
   onUpdate: subscribe('notch:update'),
   onBadge: subscribe('notch:badge'),
+  onBanner: subscribe('notch:banner'),
   onCollapse: subscribe('notch:collapse'),
   onSysmon: subscribe('notch:sysmon'),
   onFocusSearch: subscribe('notch:focus-search'),
