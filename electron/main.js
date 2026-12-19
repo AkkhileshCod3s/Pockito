@@ -17,10 +17,8 @@ import {
   systemPreferences,
 } from 'electron';
 import { MOBS, SIZES, MAX_PET_NAME, cleanPetName, loadSettings, saveSettings } from './settings.js';
-import { initNotch, setNotchEnabled, repositionNotch, setNotchColor } from './notch.js';
-import { NOTCH_COLORS, notchColor } from './notchColors.js';
+import { initNotch, setNotchEnabled, repositionNotch, openNotchSettings, broadcastNotchSettings } from './notch.js';
 import { initUpdater, updateMenuItems, updaterState, checkForUpdates, openReleases, installUpdate } from './updater.js';
-import { initSettingsWindow, openSettingsWindow, hideSettingsWindow, broadcastSettings } from './settings-window.js';
 import { initNotchChatWindow, openNotchChatWindow, broadcastNotchChat } from './notch-chat-window.js';
 import {
   hasKey,
@@ -80,6 +78,7 @@ const IDLE_POLL_MS = 15_000;
 const ASLEEP = new Set(['sleep', 'sleepy']);
 
 const settings = loadSettings();
+const broadcastSettings = () => broadcastNotchSettings();
 let win = null;
 let tray = null;
 let setupWin = null;
@@ -170,8 +169,6 @@ function applySettings(patch) {
   if (settings.petSize !== prevSize) win?.setBounds(stripBounds());
   if ('openAtLogin' in patch) app.setLoginItemSettings({ openAtLogin: settings.openAtLogin });
   if ('notchEnabled' in patch) setNotchEnabled(settings.notchEnabled);
-  if ('notchColor' in patch) setNotchColor(settings.notchColor);
-  if ('notchX' in patch || 'notchDisplayId' in patch) repositionNotch();
   if ('petHidden' in patch) {
     if (settings.petHidden && !chatOpen) win?.hide();
     else {
@@ -205,7 +202,6 @@ function applySettingsPatch(patch) {
   if (typeof patch.autoWalk === 'boolean') clean.autoWalk = patch.autoWalk;
   if (typeof patch.openAtLogin === 'boolean') clean.openAtLogin = patch.openAtLogin;
   if (typeof patch.notchEnabled === 'boolean') clean.notchEnabled = patch.notchEnabled;
-  if (typeof patch.notchColor === 'string' && NOTCH_COLORS[patch.notchColor]) clean.notchColor = patch.notchColor;
   if (typeof patch.petHidden === 'boolean') clean.petHidden = patch.petHidden;
   if (typeof patch.walkSpeed === 'number' && Number.isFinite(patch.walkSpeed)) {
     clean.walkSpeed = Math.min(2, Math.max(0.5, patch.walkSpeed));
@@ -220,15 +216,17 @@ function applySettingsPatch(patch) {
       applySettings({ aiEnabled: false });
     }
   }
+  return settings;
 }
 
 function savePetNameFromUi(mob, raw) {
-  if (!MOBS[mob]) return;
+  if (!MOBS[mob]) return settings;
   const cleaned = cleanPetName(typeof raw === 'string' ? raw : '');
   const petNames = { ...(settings.petNames || {}) };
   if (cleaned) petNames[mob] = cleaned;
   else delete petNames[mob];
   applySettings({ petNames });
+  return settings;
 }
 
 function toggleVisibility() {
@@ -367,7 +365,10 @@ function buildTray() {
     { label: 'Dance', click: () => command('trigger', { name: 'dance' }), enabled: !asleep },
     { label: 'Wave', click: () => command('trigger', { name: 'wave' }), enabled: !asleep },
     { type: 'separator' },
-    { label: 'Settings…', click: () => openSettingsWindow() },
+    { label: 'Settings…', click: () => {
+      if (!settings.notchEnabled) applySettings({ notchEnabled: true });
+      openNotchSettings();
+    } },
     { type: 'separator' },
     ...updateMenuItems(),
     { label: 'Quit Pockito', click: () => app.quit() },
@@ -1045,24 +1046,10 @@ app.whenReady().then(() => {
   if (app.dock) app.dock.hide();
   createWindow();
   buildTray();
-  initSettingsWindow({
-    getState: settingsUiState,
-    apply: applySettingsPatch,
-    saveName: savePetNameFromUi,
-    deleteAIKey: () => {
-      deleteKey();
-      applySettings({ aiEnabled: false });
-    },
-    openSetup: () => openSetupWindow(),
-    openChat: () => openChatPanel(),
-    checkUpdates: () => checkForUpdates(true),
-    openReleases,
-    installUpdate,
-  });
   initNotchChatWindow({
     getState: () => ({
       ai: { hasKey: hasKey(), enabled: !!settings.aiEnabled },
-      accent: notchColor(settings.notchColor),
+      accent: { blue: '#4da3ff', deep: '#2d82db', rgb: '77, 163, 255', deepRgb: '45, 130, 219' },
     }),
     send: (payload) => runChatRequest(payload || {}, (userText, attachment) => chatNotch({ userText, attachment })),
     pickFile: (parentWin) => pickAttachmentForWindow(parentWin),
@@ -1076,12 +1063,18 @@ app.whenReady().then(() => {
     broadcastNotchChat();
   });
   initNotch({
-    popUpTrayMenu: () => openSettingsWindow(),
     openNotchChat: () => openNotchChatWindow(),
-    hideSettings: hideSettingsWindow,
-    getNotchColor: () => settings.notchColor,
-    getNotchPosition: () => ({ x: settings.notchX, displayId: settings.notchDisplayId }),
-    setNotchPosition: (x, displayId) => applySettings({ notchX: x, notchDisplayId: displayId }),
+    settingsUiState,
+    applySettingsPatch,
+    savePetName: savePetNameFromUi,
+    deleteAIKey: () => {
+      deleteKey();
+      applySettings({ aiEnabled: false });
+    },
+    openSetup: () => openSetupWindow(),
+    checkUpdates: () => checkForUpdates(true),
+    openReleases,
+    installUpdate,
   });
   setNotchEnabled(settings.notchEnabled);
   setInterval(pollIdle, IDLE_POLL_MS);

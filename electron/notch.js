@@ -1,27 +1,38 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BrowserWindow, ipcMain, clipboard, screen, shell, nativeImage, Notification } from 'electron';
+import { BrowserWindow, ipcMain, clipboard, screen, shell, nativeImage, Notification, globalShortcut, dialog } from 'electron';
 import { PsBridge } from './notch/ps-bridge.js';
-import { createMedia } from './notch/media.js';
+import { createMedia, normalizeMedia } from './notch/media.js';
 import { createVolume } from './notch/volume.js';
 import { createToggles } from './notch/toggles.js';
 import { createBattery } from './notch/battery.js';
 import { createNetwork } from './notch/network.js';
 import { createBluetooth } from './notch/bluetooth.js';
 import { createClipboardHistory } from './notch/clipboard.js';
-import { notchColor } from './notchColors.js';
+import { createFeed } from './notch/feed.js';
+import { createNotes } from './notch/notes.js';
+import { createReminders } from './notch/reminders.js';
+import { createSearch } from './notch/search.js';
+import { createWeather } from './notch/weather.js';
+import { createTools } from './notch/tools.js';
+import { createSysmon } from './notch/sysmon.js';
+import { createScreenTime } from './notch/screentime.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEV_URL = process.env.VITE_DEV_SERVER_URL;
-// Fixed at the capsule's max footprint (with horizontal shadow gutter and room
-// for one popover below or beside); the window never resizes on hover.
-const NOTCH_WIDTH = 900;
-const NOTCH_HEIGHT = 600;
-const PILL_EDGE_HALF = 90;
-const HORIZ_CAP_HALF = 415;
-const REFLOW_START_DIST = 435;
-const REFLOW_END_DIST = 260;
+
+// The window is sized to exactly the visible card plus a transparent shadow
+// gutter (M). Nothing is painted outside the card, so there is no dark halo.
+const M = 26;
+const NOTCH_W = 220;
+const NOTCH_H = 36;
+const PANEL_H_W = 860;
+const PANEL_H_H = 560;
+// Fixed window sized to the expanded panel bounding box so hover events never
+// miss and the notch always sits centered at the top of the primary display.
+const WIN_W = PANEL_H_W + M * 2;
+const WIN_H = PANEL_H_H + M;
 
 let notchWin = null;
 let bridge = null;
@@ -32,16 +43,24 @@ let battery = null;
 let network = null;
 let bluetooth = null;
 let clipboardHistory = null;
+let feed = null;
+let notes = null;
+let reminders = null;
+let search = null;
+let weather = null;
+let tools = null;
+let sysmon = null;
+let screenTime = null;
 let timers = [];
 let deps = null;
 let ipcReady = false;
 let loggedBridgeFailure = false;
-let dragOrigin = null;
+let hotkeyOk = false;
+let expanded = false;
+let focusSettingsPending = false;
 
 let state = null;
 let shelfId = 1;
-let alertId = 1;
-let badge = 0;
 let lowBatteryAlerted = false;
 
 function freshState() {
@@ -49,6 +68,7 @@ function freshState() {
     platform: process.platform,
     caps: {},
     reasons: {},
+    errors: {},
     bridgeDown: null,
     media: null,
     volume: null,
@@ -58,10 +78,9 @@ function freshState() {
     toggles: null,
     clipboard: [],
     shelf: [],
-    alerts: [],
+    notifications: [],
     badge: 0,
-    accent: null,
-    layout: { localX: NOTCH_WIDTH / 2, mode: 'horizontal', edge: 'center' },
+    hotkeyOk: false,
   };
 }
 state = freshState();
@@ -77,66 +96,32 @@ function pushUpdate(patch) {
   send('notch:update', patch);
 }
 
-function pushBadge(delta, alert) {
-  badge = Math.max(0, badge + delta);
-  state.badge = badge;
-  if (alert) {
-    state.alerts = [{ id: alertId++, text: alert, time: Date.now() }, ...state.alerts].slice(0, 5);
-    send('notch:update', { alerts: state.alerts });
+function notify(title, body, app = 'Pockito') {
+  feed?.add(title, body, app);
+  if (Notification.isSupported()) {
+    try { new Notification({ title, body }).show(); } catch {}
   }
-  send('notch:badge', badge);
 }
 
-const clampWinX = (x, workArea) => {
-  const minX = workArea.x;
-  const maxX = Math.max(minX, workArea.x + workArea.width - NOTCH_WIDTH);
-  return Math.min(maxX, Math.max(minX, x));
-};
-
-const clampPillX = (x, workArea) => {
-  const minP = workArea.x + PILL_EDGE_HALF;
-  const maxP = Math.max(minP, workArea.x + workArea.width - PILL_EDGE_HALF);
-  return Math.min(maxP, Math.max(minP, x));
-};
-
-function computeNotchLayout(pillX, workArea) {
-  const clampedPill = Math.round(clampPillX(pillX, workArea));
-  const winX = Math.round(clampWinX(clampedPill - NOTCH_WIDTH / 2, workArea));
-  const localX = Math.round(clampedPill - winX);
-  const leftRoom = clampedPill - workArea.x;
-  const rightRoom = (workArea.x + workArea.width) - clampedPill;
-  const edgeDist = Math.min(leftRoom, rightRoom);
-  const rawProgress = (REFLOW_START_DIST - edgeDist) / (REFLOW_START_DIST - REFLOW_END_DIST);
-  const progress = Math.max(0, Math.min(1, Number(rawProgress.toFixed(3))));
-  const mode = progress >= 0.82 ? 'vertical' : 'horizontal';
-  const edge = progress > 0 ? (leftRoom <= rightRoom ? 'left' : 'right') : 'center';
-  return {
-    pillX: clampedPill,
-    bounds: { x: winX, y: workArea.y, width: NOTCH_WIDTH, height: NOTCH_HEIGHT },
-    layout: { localX, mode, edge, progress },
-  };
-}
-
-function getNotchPlacement() {
-  const pos = deps?.getNotchPosition?.();
-  let display = screen.getPrimaryDisplay();
-  if (pos && pos.displayId != null) {
-    const match = screen.getAllDisplays().find((d) => d.id === pos.displayId);
-    if (match) display = match;
-  }
+function centeredBounds(display = screen.getPrimaryDisplay()) {
   const { workArea } = display;
-  const rawPillX = pos && typeof pos.x === 'number'
-    ? pos.x
-    : workArea.x + workArea.width / 2;
-  return { display, ...computeNotchLayout(rawPillX, workArea) };
+  const winW = Math.min(WIN_W, workArea.width);
+  const winH = Math.min(WIN_H, workArea.height);
+  const winX = Math.round(workArea.x + (workArea.width - winW) / 2);
+  return { x: winX, y: workArea.y, width: winW, height: winH };
+}
+
+function applyCenteredBounds() {
+  if (!notchWin || notchWin.isDestroyed()) return;
+  const bounds = centeredBounds();
+  const b = notchWin.getBounds();
+  if (b.x !== bounds.x || b.y !== bounds.y || b.width !== bounds.width || b.height !== bounds.height) {
+    notchWin.setBounds(bounds);
+  }
 }
 
 export function repositionNotch() {
-  if (notchWin && !notchWin.isDestroyed()) {
-    const { bounds, layout } = getNotchPlacement();
-    notchWin.setBounds(bounds);
-    pushUpdate({ layout });
-  }
+  applyCenteredBounds();
 }
 
 function fromNotch(event) {
@@ -146,53 +131,122 @@ function fromNotch(event) {
 function stopServices() {
   for (const t of timers) clearInterval(t);
   timers = [];
+  sysmon?.stop();
+  screenTime?.stop();
+  reminders?.stop();
   clipboardHistory?.stop();
   clipboardHistory = null;
   bridge?.stop();
   bridge = null;
   media = volume = toggles = battery = network = bluetooth = null;
+  feed = notes = reminders = search = weather = tools = sysmon = screenTime = null;
+}
+
+const refreshing = new Set();
+
+function setFeatureError(key, errMsg) {
+  const prev = state.errors?.[key] || null;
+  const next = errMsg || null;
+  if (prev === next) return;
+  const errors = { ...(state.errors || {}) };
+  if (next) errors[key] = next;
+  else delete errors[key];
+  pushUpdate({ errors });
 }
 
 async function refreshVolume() {
-  if (!volume) return;
-  const res = await volume.get();
-  if (res.ok) pushUpdate({ volume: res.data });
+  if (!volume || !bridge?.ready || refreshing.has('volume')) return;
+  refreshing.add('volume');
+  try {
+    const res = await volume.get();
+    if (res.ok) {
+      setFeatureError('volume', null);
+      pushUpdate({ volume: res.data });
+    } else {
+      setFeatureError('volume', res.error || 'unavailable');
+    }
+  } finally {
+    refreshing.delete('volume');
+  }
 }
 async function refreshBattery() {
-  if (!battery) return;
-  const res = await battery.get();
-  if (!res.ok) return;
-  pushUpdate({ battery: res.data });
-  const b = res.data;
-  if (b.present && b.discharging && b.percent <= 20 && !lowBatteryAlerted) {
-    lowBatteryAlerted = true;
-    pushBadge(1, `Battery low: ${b.percent}%`);
-  } else if (!b.present || b.charging || b.percent > 25) {
-    lowBatteryAlerted = false;
+  if (!battery || !bridge?.ready || refreshing.has('battery')) return;
+  refreshing.add('battery');
+  try {
+    const res = await battery.get();
+    if (!res.ok) {
+      setFeatureError('battery', res.error || 'unavailable');
+      return;
+    }
+    setFeatureError('battery', null);
+    pushUpdate({ battery: res.data });
+    const b = res.data;
+    if (b.present && b.discharging && b.percent <= 20 && !lowBatteryAlerted) {
+      lowBatteryAlerted = true;
+      feed?.add('Battery low', `${b.percent}% remaining — plug in soon`, 'Battery');
+    } else if (!b.present || b.charging || b.percent > 25) {
+      lowBatteryAlerted = false;
+    }
+  } finally {
+    refreshing.delete('battery');
   }
 }
 async function refreshNetwork() {
-  if (!network) return;
-  const res = await network.get();
-  if (res.ok) pushUpdate({ network: res.data });
+  if (!network || !bridge?.ready || refreshing.has('network')) return;
+  refreshing.add('network');
+  try {
+    const res = await network.get();
+    if (res.ok) {
+      setFeatureError('network', null);
+      pushUpdate({ network: res.data });
+    } else {
+      setFeatureError('network', res.error || 'unavailable');
+    }
+  } finally {
+    refreshing.delete('network');
+  }
 }
 async function refreshBluetooth() {
-  if (!bluetooth) return;
-  const res = await bluetooth.getState();
-  if (res.ok) pushUpdate({ bluetooth: res.data });
+  if (!bluetooth || !bridge?.ready || refreshing.has('bluetooth')) return;
+  refreshing.add('bluetooth');
+  try {
+    const res = await bluetooth.getState();
+    if (res.ok) {
+      setFeatureError('bluetooth', null);
+      pushUpdate({ bluetooth: res.data });
+    } else {
+      setFeatureError('bluetooth', res.error || 'unavailable');
+    }
+  } finally {
+    refreshing.delete('bluetooth');
+  }
 }
 async function refreshToggles() {
-  if (!toggles) return;
-  const res = await toggles.getAll();
-  if (res.ok) pushUpdate({ toggles: res.data });
+  if (!toggles || !bridge?.ready || refreshing.has('toggles')) return;
+  refreshing.add('toggles');
+  try {
+    const res = await toggles.getAll();
+    if (res.ok) {
+      setFeatureError('toggles', null);
+      pushUpdate({ toggles: res.data });
+    } else {
+      setFeatureError('toggles', res.error || 'unavailable');
+    }
+  } finally {
+    refreshing.delete('toggles');
+  }
 }
 
 function startServices() {
-  clipboardHistory = createClipboardHistory(clipboard, (items, isNew) => {
-    pushUpdate({ clipboard: items });
-    if (isNew && !(notchWin && !notchWin.isDestroyed() && notchWin.isFocused())) pushBadge(1);
-  });
-  clipboardHistory.start();
+  feed = createFeed((items, unread) => pushUpdate({ notifications: items, badge: unread }));
+  notes = createNotes();
+  reminders = createReminders((r) => notify('Reminder', r.label, 'Calendar'));
+  reminders.start();
+  search = createSearch();
+  search.warm();
+  weather = createWeather();
+  tools = createTools();
+  sysmon = createSysmon((data) => send('notch:sysmon', data));
 
   bridge = new PsBridge();
   media = createMedia(bridge);
@@ -202,16 +256,31 @@ function startServices() {
   network = createNetwork(bridge);
   bluetooth = createBluetooth(bridge);
 
+  clipboardHistory = createClipboardHistory(clipboard, bridge, (items) => {
+    pushUpdate({ clipboard: items });
+  });
+  clipboardHistory.start();
+
+  screenTime = createScreenTime(bridge);
+  screenTime.start();
+
   bridge.onReady = (msg) => {
-    pushUpdate({ caps: msg.caps, reasons: msg.reasons, bridgeDown: null });
+    loggedBridgeFailure = false;
+    pushUpdate({ caps: msg.caps, reasons: msg.reasons, bridgeDown: null, errors: {} });
     refreshVolume();
     refreshBattery();
+    refreshToggles();
     refreshNetwork();
     refreshBluetooth();
-    refreshToggles();
   };
-  bridge.onMedia = ((prev) => (data) => {
+  bridge.onMedia = ((prev) => (rawData) => {
+    const data = normalizeMedia(rawData);
     prev?.(data);
+    // The bridge only sends cover art when the track changes; keep the last one.
+    if (data && data.session && data.thumb == null && state.media?.session
+      && state.media.title === data.title && state.media.artist === data.artist) {
+      data.thumb = state.media.thumb || null;
+    }
     pushUpdate({ media: data });
   })(bridge.onMedia);
   bridge.onDown = (reason) => {
@@ -221,7 +290,7 @@ function startServices() {
     }
     pushUpdate({
       bridgeDown: reason,
-      caps: { media: false, volume: false, radios: false, dnd: false, battery: false, network: false, bluetooth: false },
+      caps: { media: false, volume: false, radios: false, dnd: false, battery: false, network: false, bluetooth: false, shell: false },
     });
   };
 
@@ -234,7 +303,7 @@ function startServices() {
     }
     pushUpdate({
       bridgeDown: err.message,
-      caps: { media: false, volume: false, radios: false, dnd: false, battery: false, network: false, bluetooth: false },
+      caps: { media: false, volume: false, radios: false, dnd: false, battery: false, network: false, bluetooth: false, shell: false },
     });
   }
 
@@ -243,6 +312,8 @@ function startServices() {
   timers.push(setInterval(refreshNetwork, 15000));
   timers.push(setInterval(refreshBluetooth, 15000));
   timers.push(setInterval(refreshToggles, 10000));
+
+  feed.emit();
 }
 
 function dragIcon() {
@@ -260,6 +331,45 @@ function dragIcon() {
   return nativeImage.createEmpty();
 }
 
+function uniqueDest(destDir, name) {
+  let dest = path.join(destDir, name);
+  const ext = path.extname(name);
+  const base = name.slice(0, name.length - ext.length);
+  let n = 1;
+  while (fs.existsSync(dest)) dest = path.join(destDir, `${base} (${n++})${ext}`);
+  return dest;
+}
+
+async function shelfTransfer(mode, ids) {
+  const items = state.shelf.filter((i) => ids.includes(i.id) && fs.existsSync(i.path));
+  if (!items.length) return { ok: false, error: 'Nothing on the shelf to transfer' };
+  const { canceled, filePaths } = await dialog.showOpenDialog({
+    title: mode === 'copy' ? 'Copy shelf files to…' : 'Move shelf files to…',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (canceled || !filePaths[0]) return { ok: false, error: 'cancelled' };
+  const destDir = filePaths[0];
+  let done = 0;
+  const errors = [];
+  const movedIds = [];
+  for (const item of items) {
+    try {
+      const dest = uniqueDest(destDir, item.name);
+      if (mode === 'copy') fs.copyFileSync(item.path, dest);
+      else fs.renameSync(item.path, dest);
+      done++;
+      movedIds.push(item.id);
+    } catch (err) {
+      errors.push(`${item.name}: ${err.message}`);
+    }
+  }
+  if (mode === 'move' && movedIds.length) {
+    pushUpdate({ shelf: state.shelf.filter((i) => !movedIds.includes(i.id)) });
+  }
+  if (errors.length) return { ok: false, error: `${done} transferred, ${errors.length} failed — ${errors[0]}` };
+  return { ok: true, data: { done, destDir } };
+}
+
 function registerIpc() {
   if (ipcReady) return;
   ipcReady = true;
@@ -271,31 +381,29 @@ function registerIpc() {
 
   ipcMain.on('notch:pointer', (e, over) => {
     if (!fromNotch(e)) return;
-    notchWin.setIgnoreMouseEvents(!over, { forward: true });
+    if (over) notchWin.setIgnoreMouseEvents(false);
+    else notchWin.setIgnoreMouseEvents(true, { forward: true });
   });
 
   ipcMain.on('notch:expand', (e, on, focus) => {
     if (!fromNotch(e)) return;
+    expanded = !!on;
     if (on) {
-      if (badge > 0) {
-        badge = 0;
-        state.badge = 0;
-        send('notch:badge', 0);
-      }
       if (focus) {
         notchWin.setFocusable(true);
         notchWin.focus();
       }
+      notchWin.setIgnoreMouseEvents(false);
     } else {
       notchWin.setFocusable(false);
       notchWin.setIgnoreMouseEvents(true, { forward: true });
     }
+    applyCenteredBounds();
   });
 
   ipcMain.handle('notch:media-command', async (e, action, ticks) => {
     if (!fromNotch(e) || !media) return { ok: false, error: 'Unavailable' };
-    const res = await media.action(action, ticks);
-    return res;
+    return media.action(action, ticks);
   });
 
   ipcMain.handle('notch:volume-set', async (e, value) => {
@@ -324,20 +432,15 @@ function registerIpc() {
   ipcMain.handle('notch:wifi-scan', async (e) => {
     if (!fromNotch(e) || !network) return { ok: false, error: 'Unavailable' };
     const res = await network.scan();
-    if (res.ok && res.data?.connectedSsid !== undefined) {
-      await refreshNetwork();
-    }
+    if (res.ok && res.data?.connectedSsid !== undefined) await refreshNetwork();
     return res;
   });
 
   ipcMain.handle('notch:wifi-connect', async (e, opts) => {
     if (!fromNotch(e) || !network) return { ok: false, error: 'Unavailable' };
     const res = await network.connect(opts);
-    if (res.ok && res.data?.network) {
-      pushUpdate({ network: res.data.network });
-    } else {
-      await refreshNetwork();
-    }
+    if (res.ok && res.data?.network) pushUpdate({ network: res.data.network });
+    else await refreshNetwork();
     return res;
   });
 
@@ -373,16 +476,12 @@ function registerIpc() {
     if (bt) {
       pushUpdate({
         bluetooth: {
-          supported: bt.supported,
-          radioOn: bt.radioOn,
-          connectedNames: bt.connectedNames || [],
-          connectedName: bt.connectedName || null,
+          supported: bt.supported, radioOn: bt.radioOn,
+          connectedNames: bt.connectedNames || [], connectedName: bt.connectedName || null,
           reason: bt.reason || null,
         },
       });
-    } else {
-      await refreshBluetooth();
-    }
+    } else await refreshBluetooth();
     return res;
   });
 
@@ -393,16 +492,12 @@ function registerIpc() {
     if (bt) {
       pushUpdate({
         bluetooth: {
-          supported: bt.supported,
-          radioOn: bt.radioOn,
-          connectedNames: bt.connectedNames || [],
-          connectedName: bt.connectedName || null,
+          supported: bt.supported, radioOn: bt.radioOn,
+          connectedNames: bt.connectedNames || [], connectedName: bt.connectedName || null,
           reason: bt.reason || null,
         },
       });
-    } else {
-      await refreshBluetooth();
-    }
+    } else await refreshBluetooth();
     return res;
   });
 
@@ -413,16 +508,60 @@ function registerIpc() {
     return res;
   });
 
+  ipcMain.handle('notch:brightness-get', async (e) => {
+    if (!fromNotch(e) || !bridge) return { ok: false, error: 'Unavailable' };
+    return bridge.request('brightness:get');
+  });
+
+  ipcMain.handle('notch:brightness-set', async (e, value) => {
+    if (!fromNotch(e) || !bridge) return { ok: false, error: 'Unavailable' };
+    return bridge.request('brightness:set', { value: Math.round(Number(value) || 0) });
+  });
+
+  ipcMain.handle('notch:live-captions', async (e) => {
+    if (!fromNotch(e) || !bridge) return { ok: false, error: 'Unavailable' };
+    return bridge.request('livecaptions:toggle');
+  });
+
+  ipcMain.on('notch:open-settings-page', (e, uri) => {
+    if (!fromNotch(e) || typeof uri !== 'string' || !/^ms-settings:[\w-]*$/.test(uri)) return;
+    shell.openExternal(uri).catch(() => {});
+  });
+
+  ipcMain.on('notch:open-external', (e, url) => {
+    if (!fromNotch(e) || typeof url !== 'string' || !/^https:\/\//.test(url)) return;
+    shell.openExternal(url).catch(() => {});
+  });
+
+  /* ---------- clipboard ---------- */
   ipcMain.handle('notch:clipboard-copy', (e, index) => {
     if (!fromNotch(e) || !clipboardHistory) return false;
     return clipboardHistory.copy(index);
   });
-
+  ipcMain.handle('notch:clipboard-pin', (e, index) => {
+    if (!fromNotch(e) || !clipboardHistory) return false;
+    return clipboardHistory.togglePin(index);
+  });
+  ipcMain.on('notch:clipboard-remove', (e, index) => {
+    if (!fromNotch(e)) return;
+    clipboardHistory?.remove(index);
+  });
   ipcMain.on('notch:clipboard-clear', (e) => {
     if (!fromNotch(e)) return;
     clipboardHistory?.clear();
   });
+  ipcMain.on('notch:clipboard-drag', (e, index) => {
+    if (!fromNotch(e) || !clipboardHistory) return;
+    const file = clipboardHistory.dragFile(index);
+    if (!file) return;
+    try {
+      e.sender.startDrag({ file, icon: dragIcon() });
+    } catch (err) {
+      console.warn('[Notch] clipboard drag failed:', err.message);
+    }
+  });
 
+  /* ---------- shelf ---------- */
   ipcMain.on('notch:shelf-add', (e, paths) => {
     if (!fromNotch(e) || !Array.isArray(paths)) return;
     const added = [];
@@ -430,25 +569,32 @@ function registerIpc() {
       if (typeof p !== 'string' || p.length > 4096) continue;
       try {
         if (!fs.existsSync(p)) continue;
-      } catch {
-        continue;
-      }
+      } catch { continue; }
       if (state.shelf.some((i) => i.path === p)) continue;
       added.push({ id: shelfId++, name: path.basename(p), path: p, ext: path.extname(p).toLowerCase().replace('.', '') });
     }
-    if (added.length) {
-      pushUpdate({ shelf: [...state.shelf, ...added].slice(0, 12) });
-    }
+    if (added.length) pushUpdate({ shelf: [...state.shelf, ...added].slice(0, 12) });
   });
 
   ipcMain.on('notch:shelf-remove', (e, id) => {
     if (!fromNotch(e)) return;
-    pushUpdate({ shelf: state.shelf.filter((i) => i.id !== id) });
+    const n = Number(id);
+    pushUpdate({ shelf: state.shelf.filter((i) => i.id !== n) });
+  });
+
+  ipcMain.on('notch:shelf-clear', (e) => {
+    if (!fromNotch(e)) return;
+    pushUpdate({ shelf: [] });
+  });
+
+  ipcMain.handle('notch:shelf-transfer', async (e, mode, ids) => {
+    if (!fromNotch(e) || !['copy', 'move'].includes(mode) || !Array.isArray(ids)) return { ok: false, error: 'Bad request' };
+    return shelfTransfer(mode, ids.map(Number));
   });
 
   ipcMain.on('notch:shelf-drag', (e, id) => {
     if (!fromNotch(e)) return;
-    const item = state.shelf.find((i) => i.id === id);
+    const item = state.shelf.find((i) => i.id === Number(id));
     if (!item || !fs.existsSync(item.path)) return;
     try {
       e.sender.startDrag({ file: item.path, icon: dragIcon() });
@@ -459,93 +605,182 @@ function registerIpc() {
 
   ipcMain.on('notch:shelf-reveal', (e, id) => {
     if (!fromNotch(e)) return;
-    const item = state.shelf.find((i) => i.id === id);
+    const item = state.shelf.find((i) => i.id === Number(id));
     if (item) shell.showItemInFolder(item.path);
   });
 
-  ipcMain.on('notch:screenshot', (e) => {
-    if (!fromNotch(e)) return;
-    if (process.platform === 'win32') {
-      shell.openExternal('ms-screenclip:').catch(() => {});
-    }
+  /* ---------- search ---------- */
+  ipcMain.handle('notch:search', async (e, query) => {
+    if (!fromNotch(e) || !search) return { apps: [], settings: [], files: [], recents: [] };
+    return search.query(query);
+  });
+  ipcMain.handle('notch:search-launch', async (e, item) => {
+    if (!fromNotch(e) || !search) return { ok: false, error: 'Unavailable' };
+    return search.launch(item);
   });
 
-  ipcMain.on('notch:drag-start', (e) => {
+  /* ---------- notes ---------- */
+  ipcMain.handle('notch:notes-list', (e) => {
+    if (!fromNotch(e) || !notes) return [];
+    return notes.list();
+  });
+  ipcMain.handle('notch:notes-save', (e, note) => {
+    if (!fromNotch(e) || !notes) return null;
+    return notes.save(note);
+  });
+  ipcMain.on('notch:notes-delete', (e, id) => {
     if (!fromNotch(e)) return;
-    const b = notchWin.getBounds();
-    const display = screen.getDisplayMatching(b);
-    const curLocal = state.layout?.localX ?? NOTCH_WIDTH / 2;
-    dragOrigin = {
-      pillX: clampPillX(b.x + curLocal, display.workArea),
-      workArea: display.workArea,
-      displayId: display.id,
-      lastPillX: clampPillX(b.x + curLocal, display.workArea),
-    };
+    notes?.remove(Number(id));
   });
 
-  ipcMain.on('notch:drag-move', (e, totalDx) => {
-    if (!fromNotch(e) || typeof totalDx !== 'number' || !Number.isFinite(totalDx)) return;
-    if (!dragOrigin) {
-      const b = notchWin.getBounds();
-      const display = screen.getDisplayMatching(b);
-      const curLocal = state.layout?.localX ?? NOTCH_WIDTH / 2;
-      dragOrigin = {
-        pillX: clampPillX(b.x + curLocal, display.workArea),
-        workArea: display.workArea,
-        displayId: display.id,
-        lastPillX: clampPillX(b.x + curLocal, display.workArea),
-      };
-    }
-    const { pillX, bounds, layout } = computeNotchLayout(dragOrigin.pillX + totalDx, dragOrigin.workArea);
-    dragOrigin.lastPillX = pillX;
-    const b = notchWin.getBounds();
-    if (bounds.x !== b.x || bounds.y !== b.y || b.width !== NOTCH_WIDTH || b.height !== NOTCH_HEIGHT) {
-      notchWin.setBounds(bounds);
-    }
-    send('notch:drag-layout', {
-      localX: layout.localX,
-      mode: layout.mode,
-      edge: layout.edge,
-      progress: layout.progress,
-    });
+  /* ---------- reminders ---------- */
+  ipcMain.handle('notch:reminders-list', (e) => {
+    if (!fromNotch(e) || !reminders) return [];
+    return reminders.list();
+  });
+  ipcMain.handle('notch:reminders-add', (e, text) => {
+    if (!fromNotch(e) || !reminders) return { ok: false, error: 'Unavailable' };
+    return reminders.add(text);
+  });
+  ipcMain.on('notch:reminders-delete', (e, id) => {
+    if (!fromNotch(e)) return;
+    reminders?.remove(Number(id));
   });
 
-  ipcMain.on('notch:drag-end', (e) => {
+  /* ---------- widgets ---------- */
+  ipcMain.handle('notch:weather', async (e, force) => {
+    if (!fromNotch(e) || !weather) return { ok: false, error: 'Unavailable' };
+    return weather.get(!!force);
+  });
+  ipcMain.handle('notch:disks', async (e) => {
+    if (!fromNotch(e) || !bridge) return { ok: false, error: 'Unavailable' };
+    return bridge.request('disks:get', {}, 9000);
+  });
+
+  /* ---------- tools ---------- */
+  ipcMain.handle('notch:snip', async (e, mode) => {
+    if (!fromNotch(e) || !tools) return { ok: false, error: 'Unavailable' };
+    const wasVisible = notchWin.isVisible();
+    if (wasVisible) notchWin.hide();
+    await new Promise((r) => setTimeout(r, 180));
+    const res = mode === 'full' ? await tools.captureFull() : await tools.snipArea();
+    if (notchWin && !notchWin.isDestroyed() && wasVisible) notchWin.showInactive();
+    if (res.ok) feed?.add('Screenshot saved', path.basename(res.data.path), 'Tools');
+    return res;
+  });
+  ipcMain.handle('notch:convert-pick', async (e) => {
+    if (!fromNotch(e) || !tools) return { ok: false, error: 'Unavailable' };
+    return tools.pick();
+  });
+  ipcMain.handle('notch:convert', async (e, src, target) => {
+    if (!fromNotch(e) || !tools) return { ok: false, error: 'Unavailable' };
+    const res = await tools.convert(src, String(target || ''));
+    if (res.ok) feed?.add('Conversion finished', path.basename(res.data.path), 'Tools');
+    return res;
+  });
+  ipcMain.on('notch:reveal-path', (e, p) => {
     if (!fromNotch(e)) return;
-    const origin = dragOrigin;
-    dragOrigin = null;
-    const b = notchWin.getBounds();
-    const display = origin
-      ? (screen.getAllDisplays().find((d) => d.id === origin.displayId) || screen.getDisplayMatching(b))
-      : screen.getDisplayMatching(b);
-    const rawPill = origin ? origin.lastPillX : (b.x + (state.layout?.localX ?? NOTCH_WIDTH / 2));
-    const { pillX, bounds, layout } = computeNotchLayout(rawPill, display.workArea);
-    if (bounds.x !== b.x || bounds.y !== b.y || b.width !== NOTCH_WIDTH || b.height !== NOTCH_HEIGHT) {
-      notchWin.setBounds(bounds);
+    tools?.reveal(p);
+  });
+  ipcMain.on('notch:open-path', (e, p) => {
+    if (!fromNotch(e)) return;
+    tools?.open(p);
+  });
+
+  /* ---------- task manager ---------- */
+  ipcMain.on('notch:sysmon-start', (e) => {
+    if (!fromNotch(e)) return;
+    sysmon?.start();
+  });
+  ipcMain.on('notch:sysmon-stop', (e) => {
+    if (!fromNotch(e)) return;
+    sysmon?.stop();
+  });
+  ipcMain.handle('notch:sysmon-kill', async (e, pid) => {
+    if (!fromNotch(e) || !sysmon) return { ok: false, error: 'Unavailable' };
+    return sysmon.kill(pid);
+  });
+
+  /* ---------- screen time ---------- */
+  ipcMain.handle('notch:screentime', (e) => {
+    if (!fromNotch(e) || !screenTime) return { today: [], week: [], days: [] };
+    return screenTime.summary();
+  });
+
+  /* ---------- notifications feed ---------- */
+  ipcMain.on('notch:feed-read-all', (e) => {
+    if (!fromNotch(e)) return;
+    feed?.markAllRead();
+  });
+  ipcMain.on('notch:feed-remove', (e, id) => {
+    if (!fromNotch(e)) return;
+    feed?.remove(Number(id));
+  });
+  ipcMain.on('notch:feed-clear', (e) => {
+    if (!fromNotch(e)) return;
+    feed?.clear();
+  });
+
+  /* ---------- settings (rendered as a notch tab) ---------- */
+  ipcMain.handle('notch:settings-get-state', (e) => {
+    if (!fromNotch(e) || !deps?.settingsUiState) return null;
+    return deps.settingsUiState();
+  });
+  ipcMain.handle('notch:settings-set', async (e, patch) => {
+    if (!fromNotch(e) || !deps?.applySettingsPatch) return { ok: false, error: 'Unavailable' };
+    try {
+      return { ok: true, settings: await deps.applySettingsPatch(patch || {}) };
+    } catch (err) {
+      return { ok: false, error: err.message };
     }
-    pushUpdate({ layout });
-    deps?.setNotchPosition?.(pillX, display.id);
+  });
+  ipcMain.handle('notch:settings-save-name', async (e, mob, name) => {
+    if (!fromNotch(e) || !deps?.savePetName) return { ok: false, error: 'Unavailable' };
+    try {
+      return { ok: true, settings: await deps.savePetName(mob, name) };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+  ipcMain.handle('notch:settings-delete-key', async (e) => {
+    if (!fromNotch(e) || !deps?.deleteAIKey) return { ok: false, error: 'Unavailable' };
+    await deps.deleteAIKey();
+    return { ok: true };
+  });
+  ipcMain.on('notch:settings-open-setup', (e) => {
+    if (!fromNotch(e)) return;
+    deps?.openSetup?.();
+  });
+  ipcMain.on('notch:settings-open-chat', (e) => {
+    if (!fromNotch(e)) return;
+    deps?.openNotchChat?.();
+  });
+  ipcMain.on('notch:settings-check-updates', (e) => {
+    if (!fromNotch(e)) return;
+    deps?.checkUpdates?.();
+  });
+  ipcMain.on('notch:settings-open-releases', (e) => {
+    if (!fromNotch(e)) return;
+    deps?.openReleases?.();
+  });
+  ipcMain.on('notch:settings-install-update', (e) => {
+    if (!fromNotch(e)) return;
+    deps?.installUpdate?.();
   });
 
   ipcMain.on('notch:timer-done', (e, label) => {
     if (!fromNotch(e)) return;
     const text = typeof label === 'string' && label.trim() ? label.trim() : 'Countdown finished';
-    pushBadge(1, text);
-    if (Notification.isSupported()) {
-      try {
-        new Notification({ title: 'Pockito Timer', body: text }).show();
-      } catch {}
-    }
+    notify('Timer finished', text, 'Timer');
   });
 
   ipcMain.on('notch:open-settings', (e) => {
     if (!fromNotch(e)) return;
-    deps?.popUpTrayMenu();
+    openNotchSettings();
   });
 
   ipcMain.on('notch:chat', (e) => {
     if (!fromNotch(e)) return;
-    deps?.hideSettings?.();
     deps?.openNotchChat?.();
   });
 }
@@ -555,22 +790,36 @@ export function initNotch(options) {
   registerIpc();
 }
 
-export function setNotchColor(key) {
-  pushUpdate({ accent: notchColor(key) });
+export function broadcastNotchSettings() {
+  if (!deps?.settingsUiState) return;
+  send('notch:settings-state', deps.settingsUiState());
+}
+
+export function openNotchSettings() {
+  if (!notchWin || notchWin.isDestroyed()) {
+    focusSettingsPending = true;
+    return;
+  }
+  if (!notchWin.isVisible()) notchWin.showInactive();
+  expanded = true;
+  applyCenteredBounds();
+  notchWin.setFocusable(true);
+  notchWin.focus();
+  send('notch:focus-settings');
 }
 
 export function setNotchEnabled(on) {
   if (on) {
     if (notchWin && !notchWin.isDestroyed()) return;
     state = freshState();
-    state.accent = notchColor(deps?.getNotchColor?.());
-    const placement = getNotchPlacement();
-    state.layout = placement.layout;
-    badge = 0;
+    expanded = false;
+    loggedBridgeFailure = false;
+    refreshing.clear();
+    const bounds = centeredBounds();
     lowBatteryAlerted = false;
 
     notchWin = new BrowserWindow({
-      ...placement.bounds,
+      ...bounds,
       title: 'Pockito Notch',
       transparent: true,
       frame: false,
@@ -602,6 +851,10 @@ export function setNotchEnabled(on) {
       notchWin.showInactive();
       startServices();
       console.log('[Notch] panel ready');
+      if (focusSettingsPending) {
+        focusSettingsPending = false;
+        openNotchSettings();
+      }
     });
     notchWin.on('blur', () => send('notch:collapse'));
     notchWin.on('closed', () => {
@@ -609,9 +862,20 @@ export function setNotchEnabled(on) {
       stopServices();
     });
 
+    hotkeyOk = globalShortcut.register('Alt+Space', () => {
+      if (notchWin && !notchWin.isDestroyed()) {
+        if (!notchWin.isVisible()) notchWin.showInactive();
+        send('notch:focus-search');
+      }
+    });
+    if (!hotkeyOk) console.warn('[Notch] Alt+Space hotkey unavailable (already registered by another app)');
+    state.hotkeyOk = hotkeyOk;
+
     if (DEV_URL) notchWin.loadURL(`${DEV_URL}/notch.html`);
     else notchWin.loadFile(path.join(__dirname, '..', 'dist', 'notch.html'));
   } else {
+    globalShortcut.unregister('Alt+Space');
+    hotkeyOk = false;
     if (!notchWin) {
       stopServices();
       return;
@@ -620,7 +884,9 @@ export function setNotchEnabled(on) {
     notchWin = null;
     stopServices();
     state = freshState();
-    badge = 0;
+    expanded = false;
+    loggedBridgeFailure = false;
+    refreshing.clear();
     if (!w.isDestroyed()) w.destroy();
     console.log('[Notch] panel disabled, services stopped');
   }

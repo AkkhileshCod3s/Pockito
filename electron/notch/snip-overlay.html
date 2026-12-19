@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Pockito Snip</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; cursor: crosshair; user-select: none; }
+  #bg { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: fill; pointer-events: none; }
+  .dim { position: fixed; background: rgba(0,0,0,0.45); pointer-events: none; }
+  #box { position: fixed; border: 1.5px solid #4da3ff; box-shadow: 0 0 0 1px rgba(0,0,0,.6), 0 0 18px rgba(77,163,255,.35); pointer-events: none; }
+  #box.hidden, #hint.hidden { display: none; }
+  #size { position: fixed; top: -24px; left: 0; font: 600 11px/1 'Segoe UI', sans-serif; color: #fff; background: rgba(10,14,22,.85); padding: 4px 8px; border-radius: 6px; white-space: nowrap; }
+  #hint { position: fixed; top: 18px; left: 50%; transform: translateX(-50%); font: 600 12.5px/1 'Segoe UI', sans-serif; color: #eaf2ff; background: rgba(10,14,22,.82); border: 1px solid rgba(255,255,255,.14); padding: 9px 16px; border-radius: 999px; pointer-events: none; }
+</style>
+</head>
+<body>
+<img id="bg" alt="" />
+<div class="dim" id="dT"></div><div class="dim" id="dB"></div><div class="dim" id="dL"></div><div class="dim" id="dR"></div>
+<div id="box" class="hidden"><span id="size"></span></div>
+<div id="hint">Drag to capture an area &nbsp;·&nbsp; Esc to cancel</div>
+<script>
+  const host = window.snipHost;
+  const bg = document.getElementById('bg');
+  const box = document.getElementById('box');
+  const size = document.getElementById('size');
+  const hint = document.getElementById('hint');
+  const dT = document.getElementById('dT'), dB = document.getElementById('dB'), dL = document.getElementById('dL'), dR = document.getElementById('dR');
+  let drawing = false, sx = 0, sy = 0, sel = { x: 0, y: 0, width: 0, height: 0 };
+
+  function layout() {
+    const W = innerWidth, H = innerHeight;
+    if (sel.width < 2 || sel.height < 2) {
+      box.classList.add('hidden');
+      dT.style.cssText = 'top:0;left:0;width:' + W + 'px;height:' + H + 'px';
+      dB.style.width = dL.style.width = dR.style.width = '0px';
+      return;
+    }
+    box.classList.remove('hidden');
+    box.style.left = sel.x + 'px'; box.style.top = sel.y + 'px';
+    box.style.width = sel.width + 'px'; box.style.height = sel.height + 'px';
+    size.textContent = Math.round(sel.width) + ' × ' + Math.round(sel.height);
+    dT.style.cssText = 'top:0;left:0;width:' + W + 'px;height:' + sel.y + 'px';
+    dB.style.cssText = 'top:' + (sel.y + sel.height) + 'px;left:0;width:' + W + 'px;height:' + Math.max(0, H - sel.y - sel.height) + 'px';
+    dL.style.cssText = 'top:' + sel.y + 'px;left:0;width:' + sel.x + 'px;height:' + sel.height + 'px';
+    dR.style.cssText = 'top:' + sel.y + 'px;left:' + (sel.x + sel.width) + 'px;width:' + Math.max(0, W - sel.x - sel.width) + 'px;height:' + sel.height + 'px';
+  }
+
+  addEventListener('mousedown', (e) => {
+    if (e.button === 2) { e.preventDefault(); host.cancel(); return; }
+    if (e.button !== 0) return;
+    drawing = true; sx = e.clientX; sy = e.clientY;
+    sel = { x: sx, y: sy, width: 0, height: 0 };
+    hint.classList.add('hidden');
+    layout();
+  });
+  addEventListener('mousemove', (e) => {
+    if (!drawing) return;
+    sel = { x: Math.min(sx, e.clientX), y: Math.min(sy, e.clientY), width: Math.abs(e.clientX - sx), height: Math.abs(e.clientY - sy) };
+    layout();
+  });
+  addEventListener('mouseup', () => {
+    if (!drawing) return;
+    drawing = false;
+    if (sel.width >= 10 && sel.height >= 10) host.confirm(sel);
+    else { sel = { x: 0, y: 0, width: 0, height: 0 }; hint.classList.remove('hidden'); layout(); }
+  });
+  addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); host.cancel(); }
+  });
+  addEventListener('contextmenu', (e) => { e.preventDefault(); host.cancel(); });
+
+  (async () => {
+    layout();
+    try { const url = await host.getImage(); if (url) bg.src = url; } catch {}
+  })();
+</script>
+</body>
+</html>

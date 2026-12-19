@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
-import { NOTCH_COLORS, DEFAULT_NOTCH_COLOR } from './notchColors.js';
 
 export const SIZES = { small: 95, medium: 130, large: 175 };
 const OLD_SIZES = { 150: 'small', 210: 'medium', 290: 'large' };
@@ -31,9 +30,6 @@ export const DEFAULTS = {
   openAtLogin: false,
   aiEnabled: false,
   notchEnabled: true,
-  notchColor: DEFAULT_NOTCH_COLOR,
-  notchX: null, // saved horizontal notch position (DIP); null = centered
-  notchDisplayId: null, // display the saved notchX belongs to (multi-monitor)
   petHidden: false,
   petNames: {}, // one custom name per pet, e.g. { bluefish: 'Bubbles' }
 };
@@ -77,9 +73,6 @@ export function loadSettings() {
   settings.petNames = names;
   // Move users who saved an old size preset onto the matching new one.
   if (OLD_SIZES[settings.petSize]) settings.petSize = SIZES[OLD_SIZES[settings.petSize]];
-  if (!NOTCH_COLORS[settings.notchColor]) settings.notchColor = DEFAULT_NOTCH_COLOR;
-  if (typeof settings.notchX !== 'number' || !Number.isFinite(settings.notchX)) settings.notchX = null;
-  if (typeof settings.notchDisplayId !== 'number') settings.notchDisplayId = null;
   return settings;
 }
 

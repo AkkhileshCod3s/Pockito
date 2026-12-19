@@ -4,11 +4,11 @@ export function createBluetooth(bridge) {
   return {
     async getState() {
       if (!bridge.child || bridge.stopped) return unavailable();
-      return bridge.request('bt:state');
+      return bridge.request('bt:state', {}, 15000);
     },
     async list(scan = false) {
       if (!bridge.child || bridge.stopped) return unavailable();
-      return bridge.request('bt:list', { scan: !!scan }, 16000);
+      return bridge.request('bt:list', { scan: !!scan }, 25000);
     },
     async connect(device) {
       if (!bridge.child || bridge.stopped) return unavailable();
@@ -16,14 +16,14 @@ export function createBluetooth(bridge) {
         id: device?.id || '',
         address: device?.address || '',
         paired: !!device?.paired,
-      }, 18000);
+      }, 25000);
     },
     async disconnect(device) {
       if (!bridge.child || bridge.stopped) return unavailable();
       return bridge.request('bt:disconnect', {
         id: device?.id || '',
         address: device?.address || '',
-      }, 12000);
+      }, 18000);
     },
   };
 }

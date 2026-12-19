@@ -8,7 +8,7 @@ export function createBattery(bridge) {
     },
     async setSaver(on) {
       if (!bridge.child || bridge.stopped) return unavailable();
-      return bridge.request('battery:saver-set', { on: !!on }, 10000);
+      return bridge.request('battery:saver-set', { on: !!on }, 15000);
     },
   };
 }

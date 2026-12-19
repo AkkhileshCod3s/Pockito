@@ -5,16 +5,25 @@ import { spawn } from 'node:child_process';
 import { PS_SCRIPT } from './ps-script.js';
 
 // Owns one persistent PowerShell child process. JSON-lines request/reply with
-// ids, plus push events ('ready', 'media'). Killed entirely when the notch is
-// disabled, so nothing keeps running in the background.
+// ids, plus push events ('ready', 'media'). Requests wait for the 'ready'
+// signal and execute sequentially so a slow Wi-Fi/Bluetooth call doesn't cause
+// queued calls to time out prematurely.
+const DEFAULT_TIMEOUT_MS = 15000;
+const READY_TIMEOUT_MS = 25000;
+
 export class PsBridge {
   constructor() {
     this.child = null;
     this.scriptPath = null;
     this.pending = new Map();
+    this.queue = [];
+    this.inFlight = null;
     this.nextId = 1;
     this.ready = null;
+    this.readyPromise = null;
+    this.resolveReady = null;
     this.onMedia = null;
+    this.onReady = null;
     this.onDown = null;
     this.buffer = '';
     this.stopped = false;
@@ -31,6 +40,12 @@ export class PsBridge {
     if (process.platform !== 'win32') {
       throw new Error('System bridge requires Windows');
     }
+    this.stopped = false;
+    this.ready = null;
+    this.buffer = '';
+    this.readyPromise = new Promise((resolve) => {
+      this.resolveReady = resolve;
+    });
     this.scriptPath = path.join(os.tmpdir(), `pockito-bridge-${process.pid}-${Date.now()}.ps1`);
     fs.writeFileSync(this.scriptPath, `\uFEFF${PS_SCRIPT}`, 'utf8');
     this.child = spawn(
@@ -54,6 +69,25 @@ export class PsBridge {
     });
   }
 
+  waitReady(timeoutMs = READY_TIMEOUT_MS) {
+    if (this.ready) return Promise.resolve(true);
+    if (this.stopped || !this.child || !this.readyPromise) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        resolve(false);
+      }, timeoutMs);
+      this.readyPromise.then((ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(!!ok);
+      });
+    });
+  }
+
   feed(chunk) {
     this.buffer += chunk;
     let idx;
@@ -69,57 +103,116 @@ export class PsBridge {
       }
       if (msg.event === 'ready') {
         this.ready = msg;
+        this.resolveReady?.(true);
+        this.resolveReady = null;
         this.onReady?.(msg);
+        this.pump();
       } else if (msg.event === 'media') {
         this.onMedia?.(msg.data);
       } else if (msg.id != null && this.pending.has(msg.id)) {
-        const { resolve, timer } = this.pending.get(msg.id);
-        clearTimeout(timer);
+        const entry = this.pending.get(msg.id);
+        clearTimeout(entry.timer);
         this.pending.delete(msg.id);
-        resolve(msg.ok ? { ok: true, data: msg.data } : { ok: false, error: msg.error || 'Failed' });
+        if (this.inFlight === entry.id) this.inFlight = null;
+        entry.resolve(msg.ok ? { ok: true, data: msg.data } : { ok: false, error: msg.error || 'Failed' });
+        this.pump();
       }
     }
+  }
+
+  pump() {
+    if (this.stopped || !this.child || !this.ready || this.inFlight != null) return;
+    const item = this.queue.shift();
+    if (!item) return;
+
+    const id = this.nextId++;
+    this.inFlight = id;
+    const timer = setTimeout(() => {
+      if (!this.pending.has(id)) return;
+      this.pending.delete(id);
+      if (this.inFlight === id) this.inFlight = null;
+      item.resolve({ ok: false, error: 'System bridge timed out', timedOut: true });
+      this.pump();
+    }, item.timeoutMs);
+
+    const entry = { id, resolve: item.resolve, timer };
+    this.pending.set(id, entry);
+    try {
+      this.child.stdin.write(JSON.stringify({ id, cmd: item.cmd, ...item.extra }) + '\n');
+    } catch (err) {
+      clearTimeout(timer);
+      this.pending.delete(id);
+      if (this.inFlight === id) this.inFlight = null;
+      item.resolve({ ok: false, error: err.message });
+      this.pump();
+    }
+  }
+
+  enqueue(cmd, extra = {}, timeoutMs = DEFAULT_TIMEOUT_MS) {
+    if (!this.child || this.stopped) {
+      return Promise.resolve({ ok: false, error: 'System bridge unavailable' });
+    }
+    return new Promise((resolve) => {
+      this.queue.push({ cmd, extra, timeoutMs, resolve });
+      this.pump();
+    });
   }
 
   down(reason) {
     if (this.stopped) return;
     this.stopped = true;
+    this.inFlight = null;
+    this.resolveReady?.(false);
+    this.resolveReady = null;
     for (const { resolve, timer } of this.pending.values()) {
       clearTimeout(timer);
       resolve({ ok: false, error: reason });
     }
     this.pending.clear();
+    for (const item of this.queue) {
+      item.resolve({ ok: false, error: reason });
+    }
+    this.queue = [];
     try { this.child?.kill(); } catch {}
     this.child = null;
     this.cleanupScript();
     this.onDown?.(reason);
   }
 
-  request(cmd, extra = {}, timeoutMs = 8000) {
+  async request(cmd, extra = {}, timeoutMs = DEFAULT_TIMEOUT_MS, retries = 1) {
     if (!this.child || this.stopped) {
-      return Promise.resolve({ ok: false, error: 'System bridge unavailable' });
+      return { ok: false, error: 'System bridge unavailable' };
     }
-    const id = this.nextId++;
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        resolve({ ok: false, error: 'System bridge timed out' });
-      }, timeoutMs);
-      this.pending.set(id, { resolve, timer });
-      try {
-        this.child.stdin.write(JSON.stringify({ id, cmd, ...extra }) + '\n');
-      } catch (err) {
-        clearTimeout(timer);
-        this.pending.delete(id);
-        resolve({ ok: false, error: err.message });
+    const ready = await this.waitReady();
+    if (!ready || !this.child || this.stopped) {
+      return { ok: false, error: this.stopped ? 'System bridge unavailable' : 'System bridge timed out while starting' };
+    }
+
+    let res = await this.enqueue(cmd, extra, timeoutMs);
+    if (!res.ok && res.timedOut && retries > 0 && this.child && !this.stopped) {
+      await new Promise((r) => setTimeout(r, 300));
+      if (!this.child || this.stopped) {
+        return { ok: false, error: 'System bridge unavailable' };
       }
-    });
+      res = await this.enqueue(cmd, extra, timeoutMs);
+    }
+    return res.timedOut ? { ok: false, error: res.error } : res;
   }
 
   stop() {
     this.stopped = true;
-    for (const { timer } of this.pending.values()) clearTimeout(timer);
+    this.inFlight = null;
+    this.resolveReady?.(false);
+    this.resolveReady = null;
+    for (const { resolve, timer } of this.pending.values()) {
+      clearTimeout(timer);
+      resolve({ ok: false, error: 'System bridge stopped' });
+    }
     this.pending.clear();
+    for (const item of this.queue) {
+      item.resolve({ ok: false, error: 'System bridge stopped' });
+    }
+    this.queue = [];
     try { this.child?.kill(); } catch {}
     this.child = null;
     this.cleanupScript();

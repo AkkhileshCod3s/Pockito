@@ -15,7 +15,6 @@ export default defineConfig({
         main: resolve(root, 'index.html'),
         notch: resolve(root, 'notch.html'),
         notchChat: resolve(root, 'notch-chat.html'),
-        settings: resolve(root, 'settings.html'),
       },
     },
   },

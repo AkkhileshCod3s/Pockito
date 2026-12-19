@@ -8,7 +8,7 @@ export function createNetwork(bridge) {
     },
     async scan() {
       if (!bridge.child || bridge.stopped) return unavailable();
-      return bridge.request('wifi:scan', {}, 15000);
+      return bridge.request('wifi:scan', {}, 25000);
     },
     async connect(opts) {
       if (!bridge.child || bridge.stopped) return unavailable();
@@ -20,11 +20,11 @@ export function createNetwork(bridge) {
             auth: String(opts?.auth || ''),
             encryption: String(opts?.encryption || ''),
           };
-      return bridge.request('wifi:connect', payload, 16000);
+      return bridge.request('wifi:connect', payload, 25000);
     },
     async disconnect() {
       if (!bridge.child || bridge.stopped) return unavailable();
-      return bridge.request('wifi:disconnect', {}, 10000);
+      return bridge.request('wifi:disconnect', {}, 15000);
     },
   };
 }

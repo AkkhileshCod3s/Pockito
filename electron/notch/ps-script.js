@@ -40,6 +40,7 @@ try {
   if ($null -eq $script:asTask) { throw 'WinRT async bridge unavailable on this PowerShell version' }
   [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime] | Out-Null
   [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties,Windows.Media.Control,ContentType=WindowsRuntime] | Out-Null
+  try { [Windows.Storage.Streams.IRandomAccessStreamWithContentType,Windows.Storage.Streams,ContentType=WindowsRuntime] | Out-Null } catch {}
   $script:mgr = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
   if ($null -eq $script:mgr) { throw 'No media session manager' }
   $script:mediaOk = $true
@@ -492,6 +493,41 @@ try {
   $script:btWinRtOk = $true
 } catch {}
 
+# --- Capability: shell helpers (foreground window, key injection) -----------
+$script:shellOk = $false
+try {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PockitoShell {
+  [DllImport("user32.dll")]
+  public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")]
+  public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll")]
+  public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+  public static uint ForegroundPid() {
+    uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); return pid;
+  }
+  public static void LiveCaptionsChord() {
+    keybd_event(0x5B, 0, 0, UIntPtr.Zero);
+    keybd_event(0x11, 0, 0, UIntPtr.Zero);
+    keybd_event(0x4C, 0, 0, UIntPtr.Zero);
+    System.Threading.Thread.Sleep(60);
+    keybd_event(0x4C, 0, 2, UIntPtr.Zero);
+    keybd_event(0x11, 0, 2, UIntPtr.Zero);
+    keybd_event(0x5B, 0, 2, UIntPtr.Zero);
+  }
+}
+'@
+  $script:shellOk = $true
+} catch {}
+
+$script:drawingOk = $false
+try { Add-Type -AssemblyName System.Drawing; $script:drawingOk = $true } catch {}
+$script:zipOk = $false
+try { Add-Type -AssemblyName System.IO.Compression.FileSystem; $script:zipOk = $true } catch {}
+
 # --- Capability: Wi-Fi / Bluetooth radios (WinRT) -----------------------------
 $script:radiosOk = $false; $script:radiosToggleOk = $false; $script:radiosReason = ''; $script:radios = $null
 try {
@@ -511,25 +547,64 @@ try {
 } catch { $script:radiosReason = "$_" }
 
 # --- Feature helpers ----------------------------------------------------------
+$script:thumbKey = ''; $script:thumbData = $null; $script:thumbSent = ''
+function MediaThumb($props) {
+  $key = "$($props.Title)|$($props.Artist)|$($props.AlbumTitle)"
+  if ($key -eq $script:thumbKey) { return $script:thumbData }
+  $script:thumbKey = $key
+  $script:thumbData = $null
+  try {
+    $ref = $props.Thumbnail
+    if ($null -ne $ref) {
+      $ras = Await ($ref.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+      $net = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($ras)
+      $ms = New-Object System.IO.MemoryStream
+      $net.CopyTo($ms)
+      $bytes = $ms.ToArray()
+      $net.Dispose(); $ms.Dispose(); $ras.Dispose()
+      if ($bytes.Length -gt 0 -and $bytes.Length -lt 800000) {
+        $mime = 'image/jpeg'
+        if ($bytes.Length -ge 4 -and $bytes[0] -eq 0x89 -and $bytes[1] -eq 0x50 -and $bytes[2] -eq 0x4E -and $bytes[3] -eq 0x47) { $mime = 'image/png' }
+        elseif ($bytes.Length -ge 3 -and $bytes[0] -eq 0x47 -and $bytes[1] -eq 0x49 -and $bytes[2] -eq 0x46) { $mime = 'image/gif' }
+        elseif ($bytes.Length -ge 12 -and $bytes[0] -eq 0x52 -and $bytes[1] -eq 0x49 -and $bytes[2] -eq 0x46 -and $bytes[3] -eq 0x46) { $mime = 'image/webp' }
+        $script:thumbData = "data:$mime;base64," + [Convert]::ToBase64String($bytes)
+      }
+    }
+  } catch {}
+  return $script:thumbData
+}
+
 function MediaState {
   $s = $script:mgr.GetCurrentSession()
   if ($null -eq $s) { return @{ session = $false } }
   $props = Await $s.TryGetMediaPropertiesAsync() ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
   $pb = $s.GetPlaybackInfo()
   $tl = $s.GetTimelineProperties()
+  $null = MediaThumb $props
+  $thumb = $null
+  if ($script:thumbKey -ne $script:thumbSent) {
+    $thumb = $script:thumbData
+    $script:thumbSent = $script:thumbKey
+  }
+  $startSec = $tl.StartTime.TotalSeconds
+  $endSec = $tl.EndTime.TotalSeconds
+  $durSec = [Math]::Max(0, $endSec - $startSec)
   return @{
     session = $true
     title = "$($props.Title)"
     artist = "$($props.Artist)"
+    album = "$($props.AlbumTitle)"
+    thumb = $thumb
     status = "$($pb.PlaybackStatus)"
     position = $tl.Position.TotalSeconds
-    start = $tl.StartTime.TotalSeconds
-    end = $tl.EndTime.TotalSeconds
+    start = $startSec
+    end = $endSec
+    duration = $durSec
     canPlay = $pb.Controls.IsPlayEnabled
     canPause = $pb.Controls.IsPauseEnabled
     canNext = $pb.Controls.IsNextEnabled
     canPrev = $pb.Controls.IsPreviousEnabled
-    canSeek = $pb.IsPlaybackPositionEnabled
+    canSeek = $pb.Controls.IsPlaybackPositionEnabled
     source = "$($s.SourceAppUserModelId)"
   }
 }
@@ -1102,7 +1177,7 @@ function BluetoothList($scan) {
             if ($null -ne $propConn) { $isConn = [bool]$propConn }
           } catch {}
           $isBle = ("$($d.Id)" -like 'BluetoothLE#*')
-          if (-not $isConn -and $isPaired) {
+          if (-not $isConn -and $isPaired -and $scan) {
             try {
               if ($isBle) {
                 $ble = Await ([Windows.Devices.Bluetooth.BluetoothLEDevice]::FromIdAsync($d.Id)) ([Windows.Devices.Bluetooth.BluetoothLEDevice])
@@ -1152,21 +1227,28 @@ function BluetoothList($scan) {
             if (-not $name) { continue }
             $addrHex = ExtractAddrFromId $d.Id
             $isConn = $false
-            try {
-              if ($entry.kind -eq 'ble') {
-                $ble = Await ([Windows.Devices.Bluetooth.BluetoothLEDevice]::FromIdAsync($d.Id)) ([Windows.Devices.Bluetooth.BluetoothLEDevice])
-                if ($ble) {
-                  if ("$($ble.ConnectionStatus)" -eq 'Connected') { $isConn = $true }
-                  if (-not $addrHex -and $ble.BluetoothAddress) { $addrHex = FormatBtAddr $ble.BluetoothAddress }
+            if ($scan) {
+              try {
+                if ($entry.kind -eq 'ble') {
+                  $ble = Await ([Windows.Devices.Bluetooth.BluetoothLEDevice]::FromIdAsync($d.Id)) ([Windows.Devices.Bluetooth.BluetoothLEDevice])
+                  if ($ble) {
+                    if ("$($ble.ConnectionStatus)" -eq 'Connected') { $isConn = $true }
+                    if (-not $addrHex -and $ble.BluetoothAddress) { $addrHex = FormatBtAddr $ble.BluetoothAddress }
+                  }
+                } else {
+                  $bt = Await ([Windows.Devices.Bluetooth.BluetoothDevice]::FromIdAsync($d.Id)) ([Windows.Devices.Bluetooth.BluetoothDevice])
+                  if ($bt) {
+                    if ("$($bt.ConnectionStatus)" -eq 'Connected') { $isConn = $true }
+                    if (-not $addrHex -and $bt.BluetoothAddress) { $addrHex = FormatBtAddr $bt.BluetoothAddress }
+                  }
                 }
-              } else {
-                $bt = Await ([Windows.Devices.Bluetooth.BluetoothDevice]::FromIdAsync($d.Id)) ([Windows.Devices.Bluetooth.BluetoothDevice])
-                if ($bt) {
-                  if ("$($bt.ConnectionStatus)" -eq 'Connected') { $isConn = $true }
-                  if (-not $addrHex -and $bt.BluetoothAddress) { $addrHex = FormatBtAddr $bt.BluetoothAddress }
-                }
-              }
-            } catch {}
+              } catch {}
+            } else {
+              try {
+                $propConn = $d.Properties['System.Devices.Aep.IsConnected']
+                if ($null -ne $propConn) { $isConn = [bool]$propConn }
+              } catch {}
+            }
             $key = $(if ($addrHex) { $addrHex } else { "$($d.Id)" })
             if ($byKey.ContainsKey($key)) {
               if (-not $byKey[$key].id) { $byKey[$key].id = "$($d.Id)" }
@@ -1284,6 +1366,62 @@ function BluetoothDisconnect($id, $address) {
   return @{ ok = $false; error = 'Disconnect unavailable for this device' }
 }
 
+function DisksState {
+  $list = @()
+  $disks = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction Stop
+  foreach ($d in $disks) {
+    $list += @{
+      drive = "$($d.DeviceID)"
+      label = "$($d.VolumeName)"
+      size = [long]$d.Size
+      free = [long]$d.FreeSpace
+    }
+  }
+  return @{ drives = $list }
+}
+
+function BrightnessState {
+  try {
+    $b = Get-CimInstance -Namespace root\\wmi -ClassName WmiMonitorBrightness -ErrorAction Stop | Select-Object -First 1
+    if ($null -eq $b) { throw 'No monitor brightness interface' }
+    return @{ supported = $true; value = [int]$b.CurrentBrightness }
+  } catch {
+    return @{ supported = $false; value = 50; reason = 'Brightness control is not exposed by this display (common on desktop monitors)' }
+  }
+}
+
+function SetBrightness($value) {
+  $v = [int][Math]::Max(0, [Math]::Min(100, $value))
+  $m = Get-CimInstance -Namespace root\\wmi -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop | Select-Object -First 1
+  if ($null -eq $m) { throw 'No monitor brightness interface' }
+  Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{ Timeout = 1; Brightness = [byte]$v } | Out-Null
+  return BrightnessState
+}
+
+function ForegroundState {
+  if (-not $script:shellOk) { throw 'Shell helpers unavailable' }
+  $fgPid = [PockitoShell]::ForegroundPid()
+  if ($fgPid -eq 0) { return @{ pid = 0; name = ''; title = '' } }
+  $name = ''; $title = ''
+  try {
+    $p = Get-Process -Id $fgPid -ErrorAction Stop
+    $name = "$($p.ProcessName)"
+    $title = "$($p.MainWindowTitle)"
+  } catch {}
+  return @{ pid = [int]$fgPid; name = $name; title = $title }
+}
+
+function ProcessNames {
+  $names = @(Get-Process | Select-Object -ExpandProperty ProcessName -Unique)
+  return @{ names = $names }
+}
+
+function ClipboardFiles {
+  $paths = @()
+  try { $paths = @(Get-Clipboard -Format FileDropList -ErrorAction Stop | ForEach-Object { "$($_.FullName)" }) } catch {}
+  return @{ paths = $paths }
+}
+
 function Handle($req) {
   switch ($req.cmd) {
     'media:action' {
@@ -1304,7 +1442,7 @@ function Handle($req) {
     }
     'volume:get'  { if (-not $script:volOk) { throw $script:volReason }; return VolumeState }
     'volume:set'  { if (-not $script:volOk) { throw $script:volReason }; [PockitoAudio]::Set([float]$req.value); return VolumeState }
-    'volume:mute' { if (-not $script:volOk) { throw $script:volReason }; [PockitoAudio]::SetMute([bool]$req.on); return VolumeState }
+    'volume:mute' { if (-not $script:volOk) { throw $script:volReason }; $m = $(if ($null -ne $req.muted) { [bool]$req.muted } else { [bool]$req.on }); [PockitoAudio]::SetMute($m); return VolumeState }
     'toggles:get' {
       return @{
         wifi = RadioState 'WiFi'
@@ -1339,6 +1477,17 @@ function Handle($req) {
     'bt:list'           { return BluetoothList ([bool]$req.scan) }
     'bt:connect'        { return BluetoothConnect "$($req.id)" "$($req.address)" ([bool]$req.paired) }
     'bt:disconnect'     { return BluetoothDisconnect "$($req.id)" "$($req.address)" }
+    'disks:get'         { return DisksState }
+    'brightness:get'    { return BrightnessState }
+    'brightness:set'    { return SetBrightness ([int]$req.value) }
+    'foreground:get'    { return ForegroundState }
+    'processes:names'   { return ProcessNames }
+    'clipboard:files'   { return ClipboardFiles }
+    'livecaptions:toggle' {
+      if (-not $script:shellOk) { throw 'Shell helpers unavailable' }
+      [PockitoShell]::LiveCaptionsChord()
+      return @{ done = $true }
+    }
     default { throw "Unknown command $($req.cmd)" }
   }
 }
@@ -1362,7 +1511,7 @@ $readerHandle = $readerPS.BeginInvoke()
 $lastMedia = [DateTime]::MinValue
 Emit @{
   event = 'ready'
-  caps = @{ media = $script:mediaOk; volume = $script:volOk; radios = $script:radiosOk; dnd = $true; battery = $true; network = $true; bluetooth = ($script:btWin32Ok -or $script:btWinRtOk) }
+  caps = @{ media = $script:mediaOk; volume = $script:volOk; radios = $script:radiosOk; dnd = $true; battery = $true; network = $true; bluetooth = ($script:btWin32Ok -or $script:btWinRtOk); shell = $script:shellOk }
   reasons = @{ media = $script:mediaReason; volume = $script:volReason; radios = $script:radiosReason }
 }
 while ($true) {
