@@ -21,8 +21,25 @@ export function normalizeMedia(data) {
 
 export function createMedia(bridge) {
   let latest = null;
+  let lastThumb = null;
+  let lastThumbKey = null;
   bridge.onMedia = (data) => {
-    latest = normalizeMedia(data);
+    const normalized = normalizeMedia(data);
+    const key = normalized.session
+      ? `${normalized.title}|${normalized.artist}|${normalized.album || ''}`
+      : null;
+
+    if (normalized.thumb) {
+      lastThumb = normalized.thumb;
+      lastThumbKey = key;
+    } else if (key && key === lastThumbKey) {
+      normalized.thumb = lastThumb;
+    } else {
+      lastThumb = null;
+      lastThumbKey = null;
+    }
+
+    latest = normalized;
   };
   return {
     get available() {
