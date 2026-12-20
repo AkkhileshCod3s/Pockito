@@ -113,7 +113,6 @@ export function buildBunnyRig() {
     });
     for (const n of [...parts.haunches, ...parts.feet]) if (n) parts.base.set(n, n.position.clone());
 
-    // Eyelids over the painted eyes (children of the Head node, so they move with the head).
     const headNode = gltf.scene.getObjectByName('Head');
     if (headNode) {
       for (const x of [EYE_LEFT_X, EYE_RIGHT_X]) {
