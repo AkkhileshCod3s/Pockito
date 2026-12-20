@@ -72,7 +72,7 @@ export function createBluetooth(bridge, makeWorker = () => new PsBridge()) {
       return call('bt:state', {}, 10000);
     },
     list(scan = false) {
-      return call('bt:list', { scan: !!scan }, scan ? 30000 : 15000);
+      return call('bt:list', { scan: !!scan }, scan ? 40000 : 15000);
     },
     async connect(device) {
       const res = await call('bt:connect', {

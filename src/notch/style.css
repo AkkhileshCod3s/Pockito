@@ -1231,3 +1231,7 @@ svg { width: 18px; height: 18px; display: block; flex: none; }
 
 .qc-bt-retry { margin-left: 6px; padding: 2px 10px; border-radius: 8px; border: 1px solid var(--line, rgba(255,255,255,.18)); background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .qc-bt-retry:hover { background: rgba(255,255,255,.08); }
+.qc-bt-group { padding: 8px 8px 4px; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; opacity: .6; }
+.qc-bt-group--hint { text-transform: none; letter-spacing: 0; font-size: 12px; opacity: .55; }
+.qc-bt-type { margin-left: 6px; font-size: 10px; opacity: .55; font-weight: 400; }
+.qc-bt-unnamed { margin: 8px; }

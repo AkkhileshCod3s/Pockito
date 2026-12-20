@@ -38,5 +38,7 @@ test('a timed-out bluetooth call drops the worker and the next call starts a fre
 test('main bridge no longer carries bluetooth discovery', () => {
   assert.doesNotMatch(PS_SCRIPT, /bt:list|AssociationEndpoint/);
   assert.match(BT_SCRIPT, /bt:list/);
-  assert.doesNotMatch(BT_SCRIPT, /AssociationEndpoint/);
+  // Discovery must use time-boxed watchers, never an unbounded FindAllAsync over AssociationEndpoint.
+  assert.match(BT_SCRIPT, /CreateWatcher/);
+  assert.doesNotMatch(BT_SCRIPT, /FindAllAsync\([^)]*aep/i);
 });

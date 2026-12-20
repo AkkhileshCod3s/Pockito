@@ -200,7 +200,60 @@ function BtFindAll($selector, $props, $timeoutMs) {
   } catch { return @() }
 }
 
-function BtAdd($byKey, $addr, $id, $name, $paired, $connected, $kind) {
+function BtTypeFromCod($cod) {
+  if (-not $cod) { return '' }
+  $major = ([int]$cod -shr 8) -band 0x1F
+  $minor = ([int]$cod -shr 2) -band 0x3F
+  switch ($major) {
+    1 { return 'Computer' }
+    2 { return 'Phone' }
+    3 { return 'Network' }
+    4 {
+      switch ($minor) {
+        1 { return 'Headset' }
+        2 { return 'Headset' }
+        4 { return 'Microphone' }
+        5 { return 'Speaker' }
+        6 { return 'Headphones' }
+        7 { return 'Portable audio' }
+        8 { return 'Car audio' }
+        10 { return 'Hi-fi audio' }
+        default { return 'Audio' }
+      }
+    }
+    5 {
+      $sub = ([int]$cod -shr 6) -band 0x3
+      if ($sub -eq 1) { return 'Keyboard' }
+      if ($sub -eq 2) { return 'Mouse' }
+      return 'Gamepad / input'
+    }
+    6 { return 'Imaging' }
+    7 { return 'Wearable' }
+    8 { return 'Toy' }
+    9 { return 'Health' }
+    default { return '' }
+  }
+}
+
+function BtTypeFromCategory($cat) {
+  $c = "$cat".ToLowerInvariant()
+  if (-not $c) { return '' }
+  if ($c -match 'headphone') { return 'Headphones' }
+  if ($c -match 'headset|handsfree|earbud|earphone') { return 'Headset' }
+  if ($c -match 'speaker|loudspeaker|soundbar') { return 'Speaker' }
+  if ($c -match 'microphone') { return 'Microphone' }
+  if ($c -match 'keyboard') { return 'Keyboard' }
+  if ($c -match 'mouse|pointing') { return 'Mouse' }
+  if ($c -match 'gamepad|joystick|game') { return 'Gamepad / input' }
+  if ($c -match 'watch|wearable') { return 'Wearable' }
+  if ($c -match 'phone') { return 'Phone' }
+  if ($c -match 'computer|laptop|desktop') { return 'Computer' }
+  if ($c -match 'tv|display|video') { return 'TV / display' }
+  if ($c -match 'audio') { return 'Audio' }
+  return ''
+}
+
+function BtAdd($byKey, $addr, $id, $name, $paired, $connected, $kind, $type = '') {
   $name = "$name".Trim()
   $key = $(if ($addr) { $addr } elseif ($id) { "$id" } else { $name })
   if (-not $key) { return }
@@ -211,10 +264,75 @@ function BtAdd($byKey, $addr, $id, $name, $paired, $connected, $kind) {
     if ($connected) { $e.connected = $true }
     if ($paired) { $e.paired = $true }
     if ($kind -eq 'ble' -and $id -like 'BluetoothLE#*') { $e.kind = 'ble' }
-    if ((-not $e.name -or $e.name -like 'Device *') -and $name) { $e.name = $name }
+    if ($name -and $e.unnamed) { $e.name = $name; $e.unnamed = $false }
+    if ($type -and -not $e.type) { $e.type = $type }
   } else {
-    if (-not $name) { $name = $(if ($addr) { "Device $addr" } else { 'Bluetooth Device' }) }
-    $byKey[$key] = @{ id = $(if ($id) { "$id" } else { '' }); address = $addr; name = $name; paired = [bool]$paired; connected = [bool]$connected; kind = $kind }
+    $unnamed = (-not $name)
+    if ($unnamed) {
+      $tail = $(if ($addr.Length -ge 4) { $addr.Substring($addr.Length - 4) } else { $addr })
+      $name = $(if ($type) { "$type ($tail)" } else { "Unknown device ($tail)" })
+    }
+    $byKey[$key] = @{ id = $(if ($id) { "$id" } else { '' }); address = $addr; name = $name; paired = [bool]$paired; connected = [bool]$connected; kind = $kind; type = "$type"; unnamed = $unnamed }
+  }
+}
+
+# Nearby (unpaired) devices, Classic and Bluetooth LE, using DeviceWatchers that run for a
+# short, fixed time. Unlike FindAllAsync this can never block longer than $ms.
+function BtDiscoverNearby($byKey, $ms) {
+  if (-not $script:btWinRtOk) { return }
+  $props = [System.Collections.Generic.List[string]]::new()
+  $props.Add('System.Devices.Aep.IsConnected')
+  $props.Add('System.Devices.Aep.IsPaired')
+  $props.Add('System.Devices.Aep.Category')
+  $props.Add('System.Devices.Aep.DeviceAddress')
+  $watchers = @()
+  $ids = @()
+  try {
+    $sels = @()
+    try { $sels += @{ sel = [Windows.Devices.Bluetooth.BluetoothDevice]::GetDeviceSelectorFromPairingState($false); kind = 'classic' } } catch {}
+    try { $sels += @{ sel = [Windows.Devices.Bluetooth.BluetoothLEDevice]::GetDeviceSelectorFromPairingState($false); kind = 'ble' } } catch {}
+    # Association-endpoint watchers see everything nearby, the same list Windows shows in "Add a device".
+    $aepKind = [Windows.Devices.Enumeration.DeviceInformationKind]::AssociationEndpoint
+    $sels += @{ sel = 'System.Devices.Aep.ProtocolId:="{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}"'; kind = 'classic'; aep = $true }
+    $sels += @{ sel = 'System.Devices.Aep.ProtocolId:="{bb7bb05e-5972-42b5-94fc-76eaa7084d49}"'; kind = 'ble'; aep = $true }
+    foreach ($entry in $sels) {
+      try {
+        if ($entry.aep) { $w = [Windows.Devices.Enumeration.DeviceInformation]::CreateWatcher($entry.sel, $props, $aepKind) }
+        else { $w = [Windows.Devices.Enumeration.DeviceInformation]::CreateWatcher($entry.sel, $props) }
+        $sid = 'pockito-bt-' + $entry.kind + '-' + [Guid]::NewGuid().ToString('N')
+        Register-ObjectEvent -InputObject $w -EventName Added -SourceIdentifier $sid | Out-Null
+        $w.Start()
+        $watchers += $w
+        $ids += $sid
+      } catch {}
+    }
+    $until = [DateTime]::UtcNow.AddMilliseconds($ms)
+    while ([DateTime]::UtcNow -lt $until) {
+      Start-Sleep -Milliseconds 250
+      foreach ($ev in @(Get-Event -ErrorAction SilentlyContinue | Where-Object { $_.SourceIdentifier -like 'pockito-bt-*' })) {
+        try {
+          $d = $ev.SourceEventArgs
+          if ($d) {
+            $kind = $(if ($ev.SourceIdentifier -like 'pockito-bt-ble-*') { 'ble' } else { 'classic' })
+            $addr = ExtractAddrFromId $d.Id
+            $isPaired = $false; $isConn = $false; $cat = ''
+            try { if ($d.Pairing -and $d.Pairing.IsPaired) { $isPaired = $true } } catch {}
+            try { $v = $d.Properties['System.Devices.Aep.IsPaired']; if ($null -ne $v -and [bool]$v) { $isPaired = $true } } catch {}
+            try { $v = $d.Properties['System.Devices.Aep.IsConnected']; if ($null -ne $v) { $isConn = [bool]$v } } catch {}
+            try { $v = $d.Properties['System.Devices.Aep.Category']; if ($null -ne $v) { $cat = (@($v) -join ' ') } } catch {}
+            if (-not $addr) { try { $v = $d.Properties['System.Devices.Aep.DeviceAddress']; if ($v) { $addr = ("$v" -replace '[^0-9a-fA-F]', '').ToUpperInvariant() } } catch {} }
+            BtAdd $byKey $addr "$($d.Id)" "$($d.Name)" $isPaired $isConn $kind (BtTypeFromCategory $cat)
+          }
+        } catch {}
+        Remove-Event -EventIdentifier $ev.EventIdentifier -ErrorAction SilentlyContinue
+      }
+    }
+  } finally {
+    foreach ($w in $watchers) { try { if ($w.Status -eq 'Started' -or $w.Status -eq 'EnumerationCompleted') { $w.Stop() } } catch {} }
+    foreach ($sid in $ids) {
+      try { Unregister-Event -SourceIdentifier $sid -ErrorAction SilentlyContinue } catch {}
+    }
+    try { Get-Event -ErrorAction SilentlyContinue | Where-Object { $_.SourceIdentifier -like 'pockito-bt-*' } | Remove-Event -ErrorAction SilentlyContinue } catch {}
   }
 }
 
@@ -239,7 +357,7 @@ function BluetoothList($scan) {
       foreach ($d in [PockitoBt]::ListDevices([bool]$scan)) {
         $addr = FormatBtAddr $d.Address
         $paired = [bool]($d.fAuthenticated -or $d.fRemembered)
-        BtAdd $byKey $addr '' "$($d.szName)" $paired ([bool]$d.fConnected) 'classic'
+        BtAdd $byKey $addr '' "$($d.szName)" $paired ([bool]$d.fConnected) 'classic' (BtTypeFromCod $d.ulClassofDevice)
       }
     } catch { $errors += "$_" }
   }
@@ -267,9 +385,12 @@ function BluetoothList($scan) {
     }
   }
 
-  # 3. Unpaired devices nearby: Win32 inquiry only, no id (pairing is done on connect by address).
+  # 3. Nearby unpaired devices (scan only): ~5s of live discovery for Classic + LE.
+  if ($scan) {
+    try { BtDiscoverNearby $byKey 8000 } catch { $errors += "$_" }
+  }
 
-  $list = @($byKey.Values | Sort-Object -Property @{ Expression = { if ($_.connected) { 0 } elseif ($_.paired) { 1 } else { 2 } } }, @{ Expression = { $_.name } })
+  $list = @($byKey.Values | Sort-Object -Property @{ Expression = { if ($_.connected) { 0 } elseif ($_.paired) { 1 } else { 2 } } }, @{ Expression = { [bool]$_.unnamed } }, @{ Expression = { $_.name } })
   $connectedNames = @($list | Where-Object { $_.connected } | ForEach-Object { $_.name } | Select-Object -Unique)
   $res = @{
     supported = $true
