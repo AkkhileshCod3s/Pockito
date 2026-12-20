@@ -41,6 +41,7 @@ export const DEFAULTS = {
   aiEnabled: false,
   notchEnabled: true,
   notchAccent: DEFAULT_NOTCH_ACCENT,
+  dockEnabled: false,
   petHidden: false,
   petNames: {}, // one custom name per pet, e.g. { bluefish: 'Bubbles' }
 };

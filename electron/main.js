@@ -18,6 +18,7 @@ import {
 } from 'electron';
 import { MOBS, SIZES, MAX_PET_NAME, cleanPetName, cleanHexColor, loadSettings, saveSettings } from './settings.js';
 import { initNotch, setNotchEnabled, repositionNotch, openNotchSettings, broadcastNotchSettings } from './notch.js';
+import { initDock, setDockEnabled, repositionDock, shutdownDock, recoverTaskbarIfNeeded, isDockActive } from './dock/dock-window.js';
 import { initUpdater, updateMenuItems, updaterState, checkForUpdates, openReleases, installUpdate } from './updater.js';
 import { initNotchChatWindow, openNotchChatWindow, broadcastNotchChat } from './notch-chat-window.js';
 import {
@@ -88,6 +89,7 @@ let petState = 'boot';
 let idleSleeping = false;
 let expanded = false;
 let chatOpen = false;
+let shutdownStarted = false;
 
 // Attachments memory store (deleted after sending, on remove, or on chat close)
 const attachmentsMap = new Map();
@@ -176,6 +178,7 @@ function applySettings(patch) {
   if (settings.petSize !== prevSize) win?.setBounds(stripBounds());
   if ('openAtLogin' in patch) app.setLoginItemSettings({ openAtLogin: settings.openAtLogin });
   if ('notchEnabled' in patch) setNotchEnabled(settings.notchEnabled);
+  if ('dockEnabled' in patch) setDockEnabled(settings.dockEnabled);
   if ('petHidden' in patch) {
     if (settings.petHidden && !chatOpen) win?.hide();
     else {
@@ -209,6 +212,7 @@ function applySettingsPatch(patch) {
   if (typeof patch.autoWalk === 'boolean') clean.autoWalk = patch.autoWalk;
   if (typeof patch.openAtLogin === 'boolean') clean.openAtLogin = patch.openAtLogin;
   if (typeof patch.notchEnabled === 'boolean') clean.notchEnabled = patch.notchEnabled;
+  if (typeof patch.dockEnabled === 'boolean') clean.dockEnabled = patch.dockEnabled;
   if ('notchAccent' in patch) {
     const hex = cleanHexColor(patch.notchAccent);
     if (hex) clean.notchAccent = hex;
@@ -334,6 +338,14 @@ function buildTray() {
     { label: asleep ? 'Wake up' : 'Go to sleep', click: () => command('trigger', { name: asleep ? 'wake' : 'sleepy' }) },
     { label: 'Dance', click: () => command('trigger', { name: 'dance' }), enabled: !asleep },
     { label: 'Wave', click: () => command('trigger', { name: 'wave' }), enabled: !asleep },
+    { type: 'separator' },
+    {
+      label: 'Dock (replaces taskbar)',
+      type: 'checkbox',
+      checked: !!settings.dockEnabled,
+      enabled: process.platform === 'win32',
+      click: (item) => applySettings({ dockEnabled: item.checked }),
+    },
     { type: 'separator' },
     { label: 'Settings…', click: () => {
       if (!settings.notchEnabled) applySettings({ notchEnabled: true });
@@ -982,7 +994,7 @@ ipcMain.handle('chat:pick-file', async (event) => {
   return pickAttachmentForWindow(win);
 });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   if (app.dock) app.dock.hide();
   createWindow();
   buildTray();
@@ -1018,10 +1030,16 @@ app.whenReady().then(() => {
     installUpdate,
   });
   setNotchEnabled(settings.notchEnabled);
+  // Dock: bring the taskbar back first if a previous run crashed while it was
+  // hidden, then start the dock only if the user enabled it.
+  initDock();
+  await recoverTaskbarIfNeeded();
+  setDockEnabled(settings.dockEnabled);
   setInterval(pollIdle, IDLE_POLL_MS);
   screen.on('display-metrics-changed', () => {
     win?.setBounds(stripBounds());
     repositionNotch();
+    repositionDock();
     if (setupWin) {
       const currentDisplay = screen.getDisplayMatching(setupWin.getBounds());
       const maxH = Math.round(currentDisplay.workArea.height * 0.92);
@@ -1029,8 +1047,19 @@ app.whenReady().then(() => {
       setupWin.setContentSize(440, Math.min(maxH, b.height));
     }
   });
-  screen.on('display-added', () => { win?.setBounds(stripBounds()); repositionNotch(); });
-  screen.on('display-removed', () => { win?.setBounds(stripBounds()); repositionNotch(); });
+  screen.on('display-added', () => { win?.setBounds(stripBounds()); repositionNotch(); repositionDock(); });
+  screen.on('display-removed', () => { win?.setBounds(stripBounds()); repositionNotch(); repositionDock(); });
+});
+
+// Restore the real taskbar before quitting so the user is never left without it.
+// Only intercept when the dock actually ran or hid the taskbar, so ordinary quits
+// (dock disabled) proceed normally.
+app.on('before-quit', (e) => {
+  if (shutdownStarted) return;
+  if (!isDockActive()) return;
+  shutdownStarted = true;
+  e.preventDefault();
+  shutdownDock().finally(() => app.exit(0));
 });
 
 app.on('window-all-closed', () => app.quit());
