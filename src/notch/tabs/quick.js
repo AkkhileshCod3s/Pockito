@@ -399,7 +399,7 @@ export function create(ctx) {
         <button class="qc-net__main">
           <span class="qc-net__bticon">${ICONS.bluetooth}</span>
           <span class="qc-net__name">${esc(d.name)}</span>
-          <span class="qc-net__tag">${d.connected ? 'Connected' : d.paired ? 'Paired' : ''}</span>
+          <span class="qc-net__tag">${d.connected ? 'Connected' : d.paired ? 'Not connected' : 'Nearby'}</span>
         </button>
       </div>`).join('');
     btList.querySelectorAll('.qc-net').forEach((row) => {
@@ -417,20 +417,31 @@ export function create(ctx) {
   }
 
   function btScan(scan) { return scanOnce('bt', () => readDevices(scan)); }
+  // Never leave the panel on a spinner: the main process times out Bluetooth calls,
+  // but this guard also covers a dropped IPC reply.
+  const BT_UI_TIMEOUT = 45000;
+  function btShowMessage(text, retry = true) {
+    btList.innerHTML = `<div class="widget__error">${esc(text)}${retry ? ' <button class="qc-bt-retry" type="button">Retry</button>' : ''}</div>`;
+    btList.querySelector('.qc-bt-retry')?.addEventListener('click', () => btScan(false));
+  }
   async function readDevices(scan) {
     btList.innerHTML = `<div class="widget__loading"><span class="spinner"></span> ${scan ? 'Scanning (takes a few seconds)…' : 'Refreshing…'}</div>`;
-    const res = await ctx.host.btList(scan);
-    if (destroyed || ctx.state.toggles?.bluetooth?.on === false) {
+    let timer;
+    const res = await Promise.race([
+      Promise.resolve(ctx.host.btList(scan)).catch((err) => ({ ok: false, error: err?.message || 'Bluetooth unavailable' })),
+      new Promise((resolve) => { timer = setTimeout(() => resolve({ ok: false, error: 'Bluetooth took too long to respond.' }), BT_UI_TIMEOUT); }),
+    ]);
+    clearTimeout(timer);
+    if (destroyed) return;
+    if (ctx.state.toggles?.bluetooth?.on === false) {
       btList.textContent = 'Bluetooth is off';
       return;
     }
-    if (!res?.ok) { btList.innerHTML = `<div class="widget__error">${esc(res?.error || 'Bluetooth unavailable')}</div>`; return; }
+    if (!res?.ok) { btShowMessage(res?.error || 'Bluetooth unavailable'); return; }
     const d = res.data || {};
     btDevices = d.devices || [];
-    if (!d.supported || !btDevices.length) {
-      btList.innerHTML = `<div class="widget__error">${esc(d.reason || 'No devices found')}</div>`;
-      return;
-    }
+    if (!d.supported) { btShowMessage(d.reason || 'Bluetooth unavailable', false); return; }
+    if (!btDevices.length) { btShowMessage(d.reason || 'No devices found'); return; }
     renderBt();
   }
 

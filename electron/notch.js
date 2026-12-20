@@ -140,6 +140,7 @@ function stopServices() {
   quickVisible = false;
   toggleRevision++;
   toggles?.stop();
+  bluetooth?.stop();
   bridge?.stop();
   bridge = null;
   media = volume = toggles = battery = network = bluetooth = null;

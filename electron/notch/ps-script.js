@@ -1,4 +1,4 @@
-const ASYNC_HELPERS = `$ErrorActionPreference = 'Stop'
+export const ASYNC_HELPERS = `$ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 
 function Emit($obj) {
@@ -30,7 +30,7 @@ function AwaitAction($op) {
 
 `;
 
-const RADIO_INIT = `# --- Capability: Wi-Fi / Bluetooth radios (WinRT) -----------------------------
+export const RADIO_INIT = `# --- Capability: Wi-Fi / Bluetooth radios (WinRT) -----------------------------
 $script:radiosOk = $false; $script:radiosToggleOk = $false; $script:radiosReason = ''; $script:radios = $null
 try {
   if ($null -eq $script:asTask) { throw 'WinRT async bridge unavailable' }
@@ -50,7 +50,7 @@ try {
 
 `;
 
-const RADIO_FUNCTIONS = `function RadioState($kind) {
+export const RADIO_FUNCTIONS = `function RadioState($kind) {
   if (-not $script:radiosOk) { return @{ supported = $false; canToggle = $false; on = $false; reason = $script:radiosReason } }
   foreach ($r in $script:radios) {
     if ("$($r.Kind)" -eq $kind) {
@@ -463,141 +463,6 @@ public static class PockitoWlan {
 }
 '@
   $script:wlanNativeOk = $true
-} catch {}
-
-# --- Capability: Bluetooth Win32 helper (bthprops.cpl) ------------------------
-$script:btWin32Ok = $false
-try {
-  Add-Type -TypeDefinition @'
-using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-
-public static class PockitoBt {
-  [StructLayout(LayoutKind.Sequential)]
-  public struct SYSTEMTIME {
-    public ushort wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds;
-  }
-
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-  public struct BLUETOOTH_DEVICE_INFO {
-    public uint dwSize;
-    public ulong Address;
-    public uint ulClassofDevice;
-    [MarshalAs(UnmanagedType.Bool)] public bool fConnected;
-    [MarshalAs(UnmanagedType.Bool)] public bool fRemembered;
-    [MarshalAs(UnmanagedType.Bool)] public bool fAuthenticated;
-    public SYSTEMTIME stLastSeen;
-    public SYSTEMTIME stLastUsed;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 248)]
-    public string szName;
-  }
-
-  [StructLayout(LayoutKind.Sequential)]
-  public struct BLUETOOTH_DEVICE_SEARCH_PARAMS {
-    public uint dwSize;
-    [MarshalAs(UnmanagedType.Bool)] public bool fReturnAuthenticated;
-    [MarshalAs(UnmanagedType.Bool)] public bool fReturnRemembered;
-    [MarshalAs(UnmanagedType.Bool)] public bool fReturnUnknown;
-    [MarshalAs(UnmanagedType.Bool)] public bool fReturnConnected;
-    [MarshalAs(UnmanagedType.Bool)] public bool fIssueInquiry;
-    public byte cTimeoutMultiplier;
-    public IntPtr hRadio;
-  }
-
-  [DllImport("bthprops.cpl", SetLastError = true)]
-  static extern IntPtr BluetoothFindFirstDevice(ref BLUETOOTH_DEVICE_SEARCH_PARAMS pbtsp, ref BLUETOOTH_DEVICE_INFO pbtdi);
-
-  [DllImport("bthprops.cpl", SetLastError = true)]
-  [return: MarshalAs(UnmanagedType.Bool)]
-  static extern bool BluetoothFindNextDevice(IntPtr hFind, ref BLUETOOTH_DEVICE_INFO pbtdi);
-
-  [DllImport("bthprops.cpl", SetLastError = true)]
-  [return: MarshalAs(UnmanagedType.Bool)]
-  static extern bool BluetoothFindDeviceClose(IntPtr hFind);
-
-  [DllImport("bthprops.cpl", SetLastError = true)]
-  static extern uint BluetoothEnumerateInstalledServices(IntPtr hRadio, ref BLUETOOTH_DEVICE_INFO pbtdi, ref uint pcServiceInout, [Out] Guid[] pGuidServices);
-
-  [DllImport("bthprops.cpl", SetLastError = true)]
-  static extern uint BluetoothSetServiceState(IntPtr hRadio, ref BLUETOOTH_DEVICE_INFO pbtdi, ref Guid pGuidService, uint dwServiceFlags);
-
-  public static List<BLUETOOTH_DEVICE_INFO> ListDevices(bool scan) {
-    var list = new List<BLUETOOTH_DEVICE_INFO>();
-    var sp = new BLUETOOTH_DEVICE_SEARCH_PARAMS {
-      dwSize = (uint)Marshal.SizeOf(typeof(BLUETOOTH_DEVICE_SEARCH_PARAMS)),
-      fReturnAuthenticated = true,
-      fReturnRemembered = true,
-      fReturnUnknown = scan,
-      fReturnConnected = true,
-      fIssueInquiry = scan,
-      cTimeoutMultiplier = (byte)(scan ? 3 : 0),
-      hRadio = IntPtr.Zero
-    };
-    var info = new BLUETOOTH_DEVICE_INFO {
-      dwSize = (uint)Marshal.SizeOf(typeof(BLUETOOTH_DEVICE_INFO))
-    };
-    IntPtr h = BluetoothFindFirstDevice(ref sp, ref info);
-    if (h == IntPtr.Zero) return list;
-    try {
-      do {
-        list.Add(info);
-        info = new BLUETOOTH_DEVICE_INFO {
-          dwSize = (uint)Marshal.SizeOf(typeof(BLUETOOTH_DEVICE_INFO))
-        };
-      } while (BluetoothFindNextDevice(h, ref info));
-    } finally {
-      BluetoothFindDeviceClose(h);
-    }
-    return list;
-  }
-
-  static readonly Guid[] FallbackServices = new Guid[] {
-    new Guid("0000110b-0000-1000-8000-00805f9b34fb"), // AudioSink (A2DP)
-    new Guid("0000111e-0000-1000-8000-00805f9b34fb"), // Handsfree (HFP)
-    new Guid("00001108-0000-1000-8000-00805f9b34fb"), // Headset (HSP)
-    new Guid("00001124-0000-1000-8000-00805f9b34fb"), // HumanInterfaceDevice (HID)
-    new Guid("0000110c-0000-1000-8000-00805f9b34fb"), // AVRemoteControlTarget
-  };
-
-  public static uint SetDeviceServices(ulong address, bool enable) {
-    var info = new BLUETOOTH_DEVICE_INFO {
-      dwSize = (uint)Marshal.SizeOf(typeof(BLUETOOTH_DEVICE_INFO)),
-      Address = address
-    };
-    uint count = 32;
-    var guids = new Guid[count];
-    uint err = BluetoothEnumerateInstalledServices(IntPtr.Zero, ref info, ref count, guids);
-    Guid[] toUse;
-    if (err == 0 && count > 0) {
-      toUse = new Guid[count];
-      Array.Copy(guids, toUse, (int)count);
-    } else {
-      toUse = FallbackServices;
-    }
-    uint flag = enable ? 1u : 0u;
-    uint lastErr = 1168;
-    bool anyOk = false;
-    foreach (var g in toUse) {
-      var svc = g;
-      uint r = BluetoothSetServiceState(IntPtr.Zero, ref info, ref svc, flag);
-      if (r == 0) anyOk = true;
-      else lastErr = r;
-    }
-    return anyOk ? 0u : lastErr;
-  }
-}
-'@
-  $script:btWin32Ok = $true
-} catch {}
-
-$script:btWinRtOk = $false
-try {
-  [Windows.Devices.Enumeration.DeviceInformation,Windows.Devices.Enumeration,ContentType=WindowsRuntime] | Out-Null
-  [Windows.Devices.Enumeration.DeviceInformationKind,Windows.Devices.Enumeration,ContentType=WindowsRuntime] | Out-Null
-  [Windows.Devices.Bluetooth.BluetoothDevice,Windows.Devices.Bluetooth,ContentType=WindowsRuntime] | Out-Null
-  [Windows.Devices.Bluetooth.BluetoothLEDevice,Windows.Devices.Bluetooth,ContentType=WindowsRuntime] | Out-Null
-  $script:btWinRtOk = $true
 } catch {}
 
 # --- Capability: shell helpers (foreground window, key injection) -----------
@@ -1151,280 +1016,6 @@ function WifiDisconnect {
   return (NetworkState)
 }
 
-# --- Bluetooth helpers --------------------------------------------------------
-function FormatBtAddr($addrUlong) {
-  if (-not $addrUlong -or $addrUlong -eq 0) { return '' }
-  return ([uint64]$addrUlong).ToString('X12')
-}
-
-function ParseBtAddr($hex) {
-  if ([string]::IsNullOrWhiteSpace($hex)) { return [uint64]0 }
-  $clean = ($hex -replace '[^0-9a-fA-F]', '')
-  if ($clean.Length -eq 0) { return [uint64]0 }
-  return [Convert]::ToUInt64($clean, 16)
-}
-
-function ExtractAddrFromId($id) {
-  if ("$id" -match '([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})$') {
-    return ($Matches[1] -replace ':', '').ToUpperInvariant()
-  }
-  return ''
-}
-
-function BluetoothList($scan) {
-  $radio = RadioState 'Bluetooth'
-  if (-not $radio.supported) {
-    return @{ supported = $false; radioOn = $false; connectedNames = @(); connectedName = $null; devices = @(); reason = $radio.reason }
-  }
-  if (-not $radio.on) {
-    return @{ supported = $true; radioOn = $false; connectedNames = @(); connectedName = $null; devices = @(); reason = 'Bluetooth is turned off' }
-  }
-
-  $byKey = @{}
-
-  if ($script:btWin32Ok) {
-    try {
-      $win32Devs = [PockitoBt]::ListDevices([bool]$scan)
-      foreach ($d in $win32Devs) {
-        $addrHex = FormatBtAddr $d.Address
-        $name = "$($d.szName)".Trim()
-        if (-not $name) { $name = $(if ($addrHex) { "Device $addrHex" } else { 'Bluetooth Device' }) }
-        $key = $(if ($addrHex) { $addrHex } else { $name })
-        $paired = [bool]($d.fAuthenticated -or $d.fRemembered)
-        $byKey[$key] = @{
-          id = ''
-          address = $addrHex
-          name = $name
-          paired = $paired
-          connected = [bool]$d.fConnected
-          kind = 'classic'
-        }
-      }
-    } catch {}
-  }
-
-  if ($script:btWinRtOk) {
-    try {
-      $props = [System.Collections.Generic.List[string]]::new()
-      $props.Add('System.Devices.Aep.IsConnected')
-      $props.Add('System.Devices.Aep.IsPaired')
-      $props.Add('System.Devices.Aep.DeviceAddress')
-
-      # 1. AssociationEndpoint query returns Classic + BLE paired & cached nearby devices with AEP properties
-      $aepSelector = 'System.Devices.Aep.ProtocolId:="{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}" OR System.Devices.Aep.ProtocolId:="{bb7bb05e-5972-42b5-94fc-76eaa7084d49}"'
-      try {
-        $aepDevs = Await ([Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($aepSelector, $props, [Windows.Devices.Enumeration.DeviceInformationKind]::AssociationEndpoint)) ([Windows.Devices.Enumeration.DeviceInformationCollection])
-        foreach ($d in $aepDevs) {
-          $name = "$($d.Name)".Trim()
-          if (-not $name) { continue }
-          $addrHex = ''
-          try {
-            $rawAddr = $d.Properties['System.Devices.Aep.DeviceAddress']
-            if ($rawAddr) { $addrHex = ("$rawAddr" -replace '[^0-9a-fA-F]', '').ToUpperInvariant() }
-          } catch {}
-          if (-not $addrHex) { $addrHex = ExtractAddrFromId $d.Id }
-          $isPaired = [bool]$d.Pairing.IsPaired
-          try {
-            $propPaired = $d.Properties['System.Devices.Aep.IsPaired']
-            if ($null -ne $propPaired -and [bool]$propPaired) { $isPaired = $true }
-          } catch {}
-          if (-not $scan -and -not $isPaired) { continue }
-
-          $isConn = $false
-          try {
-            $propConn = $d.Properties['System.Devices.Aep.IsConnected']
-            if ($null -ne $propConn) { $isConn = [bool]$propConn }
-          } catch {}
-          $isBle = ("$($d.Id)" -like 'BluetoothLE#*')
-          if (-not $isConn -and $isPaired -and $scan) {
-            try {
-              if ($isBle) {
-                $ble = Await ([Windows.Devices.Bluetooth.BluetoothLEDevice]::FromIdAsync($d.Id)) ([Windows.Devices.Bluetooth.BluetoothLEDevice])
-                if ($ble) {
-                  if ("$($ble.ConnectionStatus)" -eq 'Connected') { $isConn = $true }
-                  if (-not $addrHex -and $ble.BluetoothAddress) { $addrHex = FormatBtAddr $ble.BluetoothAddress }
-                }
-              } else {
-                $bt = Await ([Windows.Devices.Bluetooth.BluetoothDevice]::FromIdAsync($d.Id)) ([Windows.Devices.Bluetooth.BluetoothDevice])
-                if ($bt) {
-                  if ("$($bt.ConnectionStatus)" -eq 'Connected') { $isConn = $true }
-                  if (-not $addrHex -and $bt.BluetoothAddress) { $addrHex = FormatBtAddr $bt.BluetoothAddress }
-                }
-              }
-            } catch {}
-          }
-
-          $key = $(if ($addrHex) { $addrHex } else { "$($d.Id)" })
-          if ($byKey.ContainsKey($key)) {
-            if (-not $byKey[$key].id) { $byKey[$key].id = "$($d.Id)" }
-            if ($isConn) { $byKey[$key].connected = $true }
-            if ($isPaired) { $byKey[$key].paired = $true }
-            if ($isBle) { $byKey[$key].kind = 'ble' }
-          } else {
-            $byKey[$key] = @{
-              id = "$($d.Id)"
-              address = $addrHex
-              name = $name
-              paired = $isPaired
-              connected = $isConn
-              kind = $(if ($isBle) { 'ble' } else { 'classic' })
-            }
-          }
-        }
-      } catch {}
-
-      # 2. Also check standard BluetoothDevice / BluetoothLEDevice paired selectors as fallback
-      $selectors = @(
-        @{ sel = [Windows.Devices.Bluetooth.BluetoothDevice]::GetDeviceSelectorFromPairingState($true); paired = $true; kind = 'classic' },
-        @{ sel = [Windows.Devices.Bluetooth.BluetoothLEDevice]::GetDeviceSelectorFromPairingState($true); paired = $true; kind = 'ble' }
-      )
-      foreach ($entry in $selectors) {
-        try {
-          $devs = Await ([Windows.Devices.Enumeration.DeviceInformation]::FindAllAsync($entry.sel, $props)) ([Windows.Devices.Enumeration.DeviceInformationCollection])
-          foreach ($d in $devs) {
-            $name = "$($d.Name)".Trim()
-            if (-not $name) { continue }
-            $addrHex = ExtractAddrFromId $d.Id
-            $isConn = $false
-            if ($scan) {
-              try {
-                if ($entry.kind -eq 'ble') {
-                  $ble = Await ([Windows.Devices.Bluetooth.BluetoothLEDevice]::FromIdAsync($d.Id)) ([Windows.Devices.Bluetooth.BluetoothLEDevice])
-                  if ($ble) {
-                    if ("$($ble.ConnectionStatus)" -eq 'Connected') { $isConn = $true }
-                    if (-not $addrHex -and $ble.BluetoothAddress) { $addrHex = FormatBtAddr $ble.BluetoothAddress }
-                  }
-                } else {
-                  $bt = Await ([Windows.Devices.Bluetooth.BluetoothDevice]::FromIdAsync($d.Id)) ([Windows.Devices.Bluetooth.BluetoothDevice])
-                  if ($bt) {
-                    if ("$($bt.ConnectionStatus)" -eq 'Connected') { $isConn = $true }
-                    if (-not $addrHex -and $bt.BluetoothAddress) { $addrHex = FormatBtAddr $bt.BluetoothAddress }
-                  }
-                }
-              } catch {}
-            } else {
-              try {
-                $propConn = $d.Properties['System.Devices.Aep.IsConnected']
-                if ($null -ne $propConn) { $isConn = [bool]$propConn }
-              } catch {}
-            }
-            $key = $(if ($addrHex) { $addrHex } else { "$($d.Id)" })
-            if ($byKey.ContainsKey($key)) {
-              if (-not $byKey[$key].id) { $byKey[$key].id = "$($d.Id)" }
-              if ($isConn) { $byKey[$key].connected = $true }
-              $byKey[$key].paired = $true
-            } else {
-              $byKey[$key] = @{
-                id = "$($d.Id)"
-                address = $addrHex
-                name = $name
-                paired = $true
-                connected = $isConn
-                kind = $entry.kind
-              }
-            }
-          }
-        } catch {}
-      }
-    } catch {}
-  }
-
-  if (-not $script:btWin32Ok -and -not $script:btWinRtOk) {
-    return @{ supported = $false; radioOn = $true; connectedNames = @(); connectedName = $null; devices = @(); reason = 'Bluetooth device API unavailable on this Windows build' }
-  }
-
-  $list = @($byKey.Values | Sort-Object -Property @{ Expression = { if ($_.connected) { 0 } elseif ($_.paired) { 1 } else { 2 } } }, @{ Expression = { $_.name } })
-  $connectedNames = @($list | Where-Object { $_.connected } | ForEach-Object { $_.name } | Select-Object -Unique)
-  return @{
-    supported = $true
-    radioOn = $true
-    connectedNames = $connectedNames
-    connectedName = $(if ($connectedNames.Count -gt 0) { $connectedNames[0] } else { $null })
-    devices = $list
-  }
-}
-
-function BluetoothState {
-  $res = BluetoothList $false
-  return @{
-    supported = $res.supported
-    radioOn = $res.radioOn
-    connectedNames = $res.connectedNames
-    connectedName = $res.connectedName
-    reason = $res.reason
-  }
-}
-
-function BluetoothConnect($id, $address, $paired) {
-  $radio = RadioState 'Bluetooth'
-  if (-not $radio.supported) { throw $radio.reason }
-  if (-not $radio.on) { throw 'Turn on Bluetooth first' }
-
-  if (-not $paired) {
-    if (-not $script:btWinRtOk -or [string]::IsNullOrWhiteSpace($id)) {
-      throw 'This device must be paired in Windows Settings first'
-    }
-    $di = Await ([Windows.Devices.Enumeration.DeviceInformation]::CreateFromIdAsync($id)) ([Windows.Devices.Enumeration.DeviceInformation])
-    if ($null -eq $di) { throw 'Device not found' }
-    if (-not $di.Pairing.IsPaired) {
-      if (-not $di.Pairing.CanPair) { throw 'This device cannot be paired directly' }
-      $pr = Await ($di.Pairing.PairAsync()) ([Windows.Devices.Enumeration.DevicePairingResult])
-      if ("$($pr.Status)" -ne 'Paired' -and "$($pr.Status)" -ne 'AlreadyPaired') {
-        throw "Pairing failed ($($pr.Status)) — try pairing in Windows Bluetooth Settings"
-      }
-    }
-  }
-
-  $addrNum = ParseBtAddr $address
-  if ($addrNum -eq 0 -and $id) { $addrNum = ParseBtAddr (ExtractAddrFromId $id) }
-  if ($script:btWin32Ok -and $addrNum -gt 0 -and "$id" -notlike 'BluetoothLE#*') {
-    $rc = [PockitoBt]::SetDeviceServices($addrNum, $true)
-    Start-Sleep -Milliseconds 600
-    $list = BluetoothList $false
-    $matched = $list.devices | Where-Object { ($address -and $_.address -eq $address) -or ($id -and $_.id -eq $id) } | Select-Object -First 1
-    if ($matched -and $matched.connected) {
-      return @{ ok = $true; connected = $true; bluetooth = $list }
-    }
-    if ($rc -eq 0) {
-      return @{ ok = $true; connected = [bool]$matched.connected; bluetooth = $list }
-    }
-    return @{ ok = $false; error = "Device did not respond (ensure it is powered on and in range)"; bluetooth = $list }
-  }
-
-  if ($script:btWinRtOk -and -not [string]::IsNullOrWhiteSpace($id) -and "$id" -like 'BluetoothLE#*') {
-    try {
-      $ble = Await ([Windows.Devices.Bluetooth.BluetoothLEDevice]::FromIdAsync($id)) ([Windows.Devices.Bluetooth.BluetoothLEDevice])
-      if ($ble) {
-        try {
-          [Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceServicesResult,Windows.Devices.Bluetooth,ContentType=WindowsRuntime] | Out-Null
-          $gatt = Await ($ble.GetGattServicesAsync()) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceServicesResult])
-        } catch {}
-        Start-Sleep -Milliseconds 400
-        $list = BluetoothList $false
-        $matched = $list.devices | Where-Object { ($id -and $_.id -eq $id) -or ($address -and $_.address -eq $address) } | Select-Object -First 1
-        if ($matched -and $matched.connected) {
-          return @{ ok = $true; connected = $true; bluetooth = $list }
-        }
-      }
-    } catch {}
-  }
-
-  $list = BluetoothList $false
-  return @{ ok = $false; error = 'Device did not respond — ensure it is powered on and in range'; bluetooth = $list }
-}
-
-function BluetoothDisconnect($id, $address) {
-  $addrNum = ParseBtAddr $address
-  if ($addrNum -eq 0 -and $id) { $addrNum = ParseBtAddr (ExtractAddrFromId $id) }
-  if ($script:btWin32Ok -and $addrNum -gt 0) {
-    [PockitoBt]::SetDeviceServices($addrNum, $false) | Out-Null
-    Start-Sleep -Milliseconds 400
-    $list = BluetoothList $false
-    return @{ ok = $true; bluetooth = $list }
-  }
-  return @{ ok = $false; error = 'Disconnect unavailable for this device' }
-}
-
 function DisksState {
   $list = @()
   $disks = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction Stop
@@ -1509,10 +1100,6 @@ ${TOGGLE_COMMANDS}
     'wifi:scan'         { return WifiScan }
     'wifi:connect'      { return WifiConnect $req.ssid $req.password $req.auth $req.encryption }
     'wifi:disconnect'   { return WifiDisconnect }
-    'bt:state'          { return BluetoothState }
-    'bt:list'           { return BluetoothList ([bool]$req.scan) }
-    'bt:connect'        { return BluetoothConnect "$($req.deviceId)" "$($req.address)" ([bool]$req.paired) }
-    'bt:disconnect'     { return BluetoothDisconnect "$($req.deviceId)" "$($req.address)" }
     'disks:get'         { return DisksState }
     'brightness:get'    { return BrightnessState }
     'brightness:set'    { return SetBrightness ([int]$req.value) }
@@ -1547,7 +1134,7 @@ $readerHandle = $readerPS.BeginInvoke()
 $lastMedia = [DateTime]::MinValue
 Emit @{
   event = 'ready'
-  caps = @{ media = $script:mediaOk; volume = $script:volOk; radios = $script:radiosOk; dnd = $true; battery = $true; network = $true; bluetooth = ($script:btWin32Ok -or $script:btWinRtOk); shell = $script:shellOk }
+  caps = @{ media = $script:mediaOk; volume = $script:volOk; radios = $script:radiosOk; dnd = $true; battery = $true; network = $true; bluetooth = $script:radiosOk; shell = $script:shellOk }
   reasons = @{ media = $script:mediaReason; volume = $script:volReason; radios = $script:radiosReason }
 }
 while ($true) {
