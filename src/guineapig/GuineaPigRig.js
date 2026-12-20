@@ -1,10 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import guineaPigGlb from '../../assets/models/guinea_pig.glb?inline';
 import { GuineaPigFace } from './GuineaPigFace.js';
 
 export const GUINEAPIG_HEIGHT = 0.95;
-export const HOVER = 0;
 const BODY_HEIGHT = 0.68;
 
 function pivot(name, x = 0, y = 0, z = 0) {
@@ -17,7 +15,6 @@ function pivot(name, x = 0, y = 0, z = 0) {
 export function buildGuineaPigRig() {
   const root = pivot('guineapig');
   const unit = BODY_HEIGHT / 5.85;
-  const legLength = 0.5 * unit; // short chubby paws
 
   const hips = pivot('hips', 0, 0, 0);
   const torso = pivot('torso');
@@ -40,7 +37,9 @@ export function buildGuineaPigRig() {
     unit,
   };
 
-  parts.ready = new GLTFLoader().loadAsync(guineaPigGlb).then((gltf) => {
+  parts.ready = import('../../assets/models/guinea_pig.glb?inline')
+    .then((asset) => new GLTFLoader().loadAsync(asset.default))
+    .then((gltf) => {
     const model = new THREE.Group();
     model.name = 'model';
     // Snout points +X, Up +Y -> rotate Y by -PI/2 to align +X with world +Z (facing camera)

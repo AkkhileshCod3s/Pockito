@@ -42,7 +42,7 @@ contextBridge.exposeInMainWorld('notchHost', {
   searchLaunch: (item) => ipcRenderer.invoke('notch:search-launch', item),
   notesList: () => ipcRenderer.invoke('notch:notes-list'),
   notesSave: (note) => ipcRenderer.invoke('notch:notes-save', note),
-  notesDelete: (id) => ipcRenderer.send('notch:notes-delete', id),
+  notesDelete: (id) => ipcRenderer.invoke('notch:notes-delete', id),
   remindersList: () => ipcRenderer.invoke('notch:reminders-list'),
   remindersAdd: (text) => ipcRenderer.invoke('notch:reminders-add', text),
   remindersDelete: (id) => ipcRenderer.send('notch:reminders-delete', id),

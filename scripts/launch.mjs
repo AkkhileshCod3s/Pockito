@@ -32,7 +32,8 @@ const stop = () => {
 };
 electron.on('exit', (code) => {
   vite?.kill();
-  process.exit(code ?? 0);
+  // A signal-terminated Electron process has no numeric exit code.
+  process.exit(code ?? 1);
 });
 process.on('SIGINT', stop);
 process.on('SIGTERM', stop);

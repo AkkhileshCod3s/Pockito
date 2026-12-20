@@ -1,5 +1,5 @@
 import { ICONS } from '../icons.js';
-import { esc, fmtTime, h, paintRange } from '../util.js';
+import { tabPoll, esc, fmtTime, h, paintRange } from '../util.js';
 
 export function create(ctx) {
   const el = h('div', 'view view--music');
@@ -73,6 +73,10 @@ export function create(ctx) {
     return dur > 0 ? Math.min(dur, Math.max(0, p)) : Math.max(0, p);
   };
 
+  function setText(node, value) {
+    if (node.textContent !== value) node.textContent = value;
+  }
+
   function renderMedia() {
     media = ctx.state.media;
     const caps = ctx.state.caps || {};
@@ -88,9 +92,9 @@ export function create(ctx) {
     const playing = has && isPlaying(media);
     const dur = has ? getDuration(media) : 0;
     el.classList.toggle('is-empty', !has);
-    title.textContent = has ? media.title : 'Nothing playing';
-    artist.textContent = has ? (media.artist || 'Unknown artist') : 'Play something in Spotify, a browser or any media app.';
-    album.textContent = has && media.album ? media.album : '';
+    setText(title, has ? media.title : 'Nothing playing');
+    setText(artist, has ? (media.artist || 'Unknown artist') : 'Play something in Spotify, a browser or any media app.');
+    setText(album, has && media.album ? media.album : '');
     album.hidden = !(has && media.album);
     if (has && media.thumb) {
       const src = /^data:image\//i.test(media.thumb) ? media.thumb : `data:image/jpeg;base64,${media.thumb}`;
@@ -101,11 +105,14 @@ export function create(ctx) {
       artImg.hidden = true;
       artFallback.hidden = false;
     }
-    playBtn.innerHTML = playing ? ICONS.pause : ICONS.play;
+    if (playBtn.dataset.playing !== String(playing)) {
+      playBtn.dataset.playing = String(playing);
+      playBtn.innerHTML = playing ? ICONS.pause : ICONS.play;
+    }
     el.classList.toggle('is-playing', playing);
     basePos = has && Number.isFinite(Number(media.position)) ? Math.max(0, Number(media.position)) : 0;
     baseAt = Date.now();
-    durEl.textContent = fmtTime(dur);
+    setText(durEl, fmtTime(dur));
     seek.disabled = !has || dur <= 0;
     el.querySelectorAll('[data-act]').forEach((b) => { b.disabled = !has; });
     tick();
@@ -148,9 +155,9 @@ export function create(ctx) {
     }
   }
 
-  const ticker = setInterval(() => {
+  function refreshPosition() {
     if (media && isPlaying(media)) tick();
-  }, 500);
+  }
 
   el.querySelectorAll('[data-act]').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -201,6 +208,7 @@ export function create(ctx) {
   renderMedia();
   renderVolume();
 
+  const poll = tabPoll(refreshPosition, 500);
   return {
     el,
     onState(patch) {
@@ -208,6 +216,6 @@ export function create(ctx) {
       if ('volume' in patch || 'errors' in patch) renderVolume();
       if ('caps' in patch || 'reasons' in patch) { renderVolume(); renderMedia(); }
     },
-    destroy() { clearInterval(ticker); },
+    ...poll,
   };
 }

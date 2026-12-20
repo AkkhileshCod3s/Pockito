@@ -1,3 +1,4 @@
+import { bindAccentPicker } from '../accentPicker.js';
 import { ICONS } from '../icons.js';
 import { esc, h } from '../util.js';
 
@@ -12,7 +13,9 @@ export function create(ctx) {
   const el = h('div', 'view view--settings');
   const host = ctx.host;
   let state = null;
-  let mobSignature = '';
+  let syncPicker;
+  let signature = '';
+  let requestId = 0;
 
   el.innerHTML = `<div class="set-wrap"><div class="widget__loading"><span class="spinner"></span> Loading settings…</div></div>`;
   const wrap = el.querySelector('.set-wrap');
@@ -150,11 +153,7 @@ export function create(ctx) {
   function renderMobOptions() {
     const sel = wrap.querySelector('#set-mob');
     if (!sel) return;
-    const sig = JSON.stringify(state.mobs);
-    if (sig !== mobSignature) {
-      sel.innerHTML = Object.entries(state.mobs).map(([id, label]) => `<option value="${id}">${esc(label)}</option>`).join('');
-      mobSignature = sig;
-    }
+    sel.innerHTML = Object.entries(state.mobs).map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join('');
     sel.value = state.settings.mob;
   }
 
@@ -166,13 +165,17 @@ export function create(ctx) {
   }
 
   async function set(patch, msg) {
-    const res = await host.settingsSet(patch);
-    if (res?.ok && res.settings) {
-      state.settings = res.settings;
-      render();
+    const id = ++requestId;
+    try {
+      const res = await host.settingsSet(patch);
+      if (id !== requestId) return;
+      if (!res?.ok || !res.settings) throw new Error(res?.error || 'Could not save settings');
+      applyState({ ...state, settings: res.settings });
       if (msg) ctx.toast(msg);
-    } else if (res?.error) {
-      ctx.toast(res.error);
+    } catch (err) {
+      if (id !== requestId) return;
+      if ('notchAccent' in patch) syncPicker(state.settings.notchAccent);
+      ctx.toast(err.message);
     }
   }
 
@@ -193,7 +196,7 @@ export function create(ctx) {
     const saveName = async () => {
       const res = await host.settingsSaveName(state.settings.mob, nameInput.value);
       if (res?.ok && res.settings) {
-        state.settings = res.settings;
+        applyState({ ...state, settings: res.settings });
         nameInput.value = state.settings.petNames?.[state.settings.mob] || '';
         count.textContent = `${nameInput.value.length}/${state.maxName}`;
         ctx.toast(nameInput.value ? 'Name saved' : 'Using default name');
@@ -225,143 +228,16 @@ export function create(ctx) {
     });
     $('set-key').addEventListener('click', () => host.settingsOpenSetup());
     $('set-key-remove')?.addEventListener('click', async () => {
-      await host.settingsDeleteKey();
-      ctx.toast('API key removed');
+      try {
+        const result = await host.settingsDeleteKey();
+        ctx.toast(result?.ok ? 'API key removed' : 'Could not remove API key');
+      } catch { ctx.toast('Could not remove API key'); }
     });
     $('set-chat').addEventListener('click', () => host.settingsOpenChat());
 
     $('set-notch').addEventListener('change', (e) => set({ notchEnabled: e.target.checked }));
 
-    const svEl = $('cp-sv');
-    const svThumb = $('cp-sv-thumb');
-    const hueEl = $('cp-hue');
-    const hueThumb = $('cp-hue-thumb');
-    const swatchEl = $('cp-swatch');
-    const accentHex = $('set-accent-hex');
-    const accentPreview = $('set-accent-preview');
-
-    const clamp01 = (n) => Math.max(0, Math.min(1, n));
-    const normalizeHex = (raw) => {
-      const s = String(raw || '').trim();
-      if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toLowerCase();
-      if (/^[0-9a-fA-F]{6}$/.test(s)) return `#${s.toLowerCase()}`;
-      return null;
-    };
-    const hexToRgb = (hex) => [
-      parseInt(hex.slice(1, 3), 16),
-      parseInt(hex.slice(3, 5), 16),
-      parseInt(hex.slice(5, 7), 16),
-    ];
-    const rgbToHex = (r, g, b) => '#' + [r, g, b].map((n) => Math.round(n).toString(16).padStart(2, '0')).join('');
-    const rgbToHsv = (r, g, b) => {
-      r /= 255; g /= 255; b /= 255;
-      const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
-      let h = 0;
-      if (d !== 0) {
-        if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
-        else if (max === g) h = ((b - r) / d + 2) / 6;
-        else h = ((r - g) / d + 4) / 6;
-      }
-      return { h: h * 360, s: max === 0 ? 0 : d / max, v: max };
-    };
-    const hsvToRgb = (h, s, v) => {
-      const c = v * s;
-      const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
-      const m = v - c;
-      let rp = 0, gp = 0, bp = 0;
-      if (h < 60) [rp, gp, bp] = [c, x, 0];
-      else if (h < 120) [rp, gp, bp] = [x, c, 0];
-      else if (h < 180) [rp, gp, bp] = [0, c, x];
-      else if (h < 240) [rp, gp, bp] = [0, x, c];
-      else if (h < 300) [rp, gp, bp] = [x, 0, c];
-      else [rp, gp, bp] = [c, 0, x];
-      return [(rp + m) * 255, (gp + m) * 255, (bp + m) * 255];
-    };
-
-    const initialHex = normalizeHex(state.settings.notchAccent) || '#4da3ff';
-    let hsv = rgbToHsv(...hexToRgb(initialHex));
-
-    const paintPicker = (applyLive) => {
-      const [r, g, b] = hsvToRgb(hsv.h, hsv.s, hsv.v);
-      const hex = rgbToHex(r, g, b);
-      svEl.style.backgroundColor = `hsl(${hsv.h}, 100%, 50%)`;
-      svThumb.style.left = `${hsv.s * 100}%`;
-      svThumb.style.top = `${(1 - hsv.v) * 100}%`;
-      svThumb.style.backgroundColor = hex;
-      hueThumb.style.left = `${(hsv.h / 360) * 100}%`;
-      hueThumb.style.backgroundColor = `hsl(${hsv.h}, 100%, 50%)`;
-      swatchEl.style.backgroundColor = hex;
-      accentHex.value = hex;
-      accentPreview.textContent = hex;
-      if (applyLive) ctx.setAccent?.(hex);
-      return hex;
-    };
-    paintPicker(false);
-
-    const bindDrag = (target, onMove, onEnd) => {
-      let dragging = false;
-      const handle = (e) => {
-        const rect = target.getBoundingClientRect();
-        if (!rect.width || !rect.height) return;
-        onMove(clamp01((e.clientX - rect.left) / rect.width), clamp01((e.clientY - rect.top) / rect.height));
-      };
-      target.addEventListener('pointerdown', (e) => {
-        dragging = true;
-        target.setPointerCapture?.(e.pointerId);
-        handle(e);
-      });
-      target.addEventListener('pointermove', (e) => {
-        if (!dragging) return;
-        handle(e);
-      });
-      const finish = (e) => {
-        if (!dragging) return;
-        dragging = false;
-        handle(e);
-        onEnd?.();
-      };
-      target.addEventListener('pointerup', finish);
-      target.addEventListener('pointercancel', finish);
-    };
-
-    bindDrag(
-      svEl,
-      (x, y) => { hsv.s = x; hsv.v = 1 - y; paintPicker(true); },
-      () => { const hex = paintPicker(true); set({ notchAccent: hex }); }
-    );
-    bindDrag(
-      hueEl,
-      (x) => { hsv.h = x * 360; paintPicker(true); },
-      () => { const hex = paintPicker(true); set({ notchAccent: hex }); }
-    );
-
-    accentHex.addEventListener('input', () => {
-      const hex = normalizeHex(accentHex.value);
-      if (hex) {
-        hsv = rgbToHsv(...hexToRgb(hex));
-        paintPicker(true);
-      }
-    });
-    const commitHex = () => {
-      const hex = normalizeHex(accentHex.value);
-      if (!hex) {
-        const fallback = normalizeHex(state.settings.notchAccent) || '#4da3ff';
-        hsv = rgbToHsv(...hexToRgb(fallback));
-        paintPicker(true);
-        ctx.toast('Enter a 6-digit hex color like #4da3ff');
-        return;
-      }
-      hsv = rgbToHsv(...hexToRgb(hex));
-      paintPicker(true);
-      set({ notchAccent: hex });
-    };
-    accentHex.addEventListener('change', commitHex);
-    accentHex.addEventListener('keydown', (e) => { if (e.key === 'Enter') commitHex(); });
-    $('set-accent-reset').addEventListener('click', () => {
-      hsv = rgbToHsv(...hexToRgb('#4da3ff'));
-      paintPicker(true);
-      set({ notchAccent: '#4da3ff' }, 'Accent color reset');
-    });
+    syncPicker = bindAccentPicker($, ctx, () => state.settings.notchAccent, set);
 
     $('set-update-btn').addEventListener('click', () => {
       const u = state.update || { state: 'idle' };
@@ -404,12 +280,21 @@ export function create(ctx) {
 
   function applyState(next) {
     if (!next) return;
+    const { update, settings: { notchAccent, ...settings }, ...rest } = next;
+    const key = JSON.stringify([settings, rest]);
+    const prev = state;
     state = next;
-    render();
+    if (signature !== key) {
+      signature = key;
+      render();
+      return;
+    }
+    if (prev.settings.notchAccent !== notchAccent && wrap.querySelector('#set-accent-hex').value !== notchAccent) syncPicker(notchAccent);
+    if (JSON.stringify(update) !== JSON.stringify(prev.update)) renderUpdate(update || {});
   }
 
   const unsub = host.onSettingsState((next) => applyState(next));
-  host.settingsGetState().then((s) => { if (s) applyState(s); }).catch(() => {
+  host.settingsGetState().then((s) => { if (s && !state) applyState(s); }).catch(() => {
     wrap.innerHTML = `<div class="widget__error">Could not load settings.</div>`;
   });
 

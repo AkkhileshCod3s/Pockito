@@ -85,7 +85,6 @@ export function create(ctx) {
   const brightBar = $('.qc-bright');
   const brightVal = $('.qc-bright-val');
   const brightNote = $('.qc-bright-note');
-  let brightDragging = false;
 
   async function loadBrightness() {
     const res = await ctx.host.getBrightness();
@@ -102,9 +101,8 @@ export function create(ctx) {
       brightNote.hidden = false;
     }
   }
-  brightBar.addEventListener('input', () => { brightDragging = true; brightVal.textContent = `${brightBar.value}%`; paintRange(brightBar); });
+  brightBar.addEventListener('input', () => { brightVal.textContent = `${brightBar.value}%`; paintRange(brightBar); });
   brightBar.addEventListener('change', async () => {
-    brightDragging = false;
     const res = await ctx.host.setBrightness(Number(brightBar.value));
     if (!res?.ok) { ctx.toast(res?.error || 'Could not set brightness'); loadBrightness(); }
   });

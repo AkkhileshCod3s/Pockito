@@ -1,5 +1,5 @@
 import { ICONS } from '../icons.js';
-import { esc, h, fmtDuration } from '../util.js';
+import { tabPoll, esc, h, fmtDuration } from '../util.js';
 
 export function create(ctx) {
   const el = h('div', 'view view--screentime');
@@ -65,7 +65,7 @@ export function create(ctx) {
           <span class="st-day__label">${esc(d.label)}</span>
         </div>`).join('')}</div>`;
       const week = (data.week || []).slice(0, 8);
-      const wmax = Math.max(...week.map((a) => a.active + a.background), 1);
+      const wmax = Math.max(...week.map((a) => a.active + (a.background || 0)), 1);
       appsEl.innerHTML = week.length
         ? `<div class="st-apps-head">Top apps this week</div>${week.map((a) => bar(a.name, a.active, a.background || 0, wmax)).join('')}`
         : '';
@@ -87,11 +87,10 @@ export function create(ctx) {
   el.querySelector('.st-refresh').addEventListener('click', refresh);
 
   refresh();
-  const poll = setInterval(refresh, 30000);
 
   return {
     el,
     onState() {},
-    destroy() { clearInterval(poll); },
+    ...tabPoll(refresh, 30000),
   };
 }

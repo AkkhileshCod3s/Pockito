@@ -13,7 +13,7 @@ export function createBluetooth(bridge) {
     async connect(device) {
       if (!bridge.child || bridge.stopped) return unavailable();
       return bridge.request('bt:connect', {
-        id: device?.id || '',
+        deviceId: device?.id || '',
         address: device?.address || '',
         paired: !!device?.paired,
       }, 25000);
@@ -21,7 +21,7 @@ export function createBluetooth(bridge) {
     async disconnect(device) {
       if (!bridge.child || bridge.stopped) return unavailable();
       return bridge.request('bt:disconnect', {
-        id: device?.id || '',
+        deviceId: device?.id || '',
         address: device?.address || '',
       }, 18000);
     },

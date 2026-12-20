@@ -82,15 +82,12 @@ const broadcastSettings = () => broadcastNotchSettings();
 let win = null;
 let tray = null;
 let setupWin = null;
-let nameWin = null;
-let nameMob = null; // which pet the open name window is renaming
 let overlayWin = null;
 let captureActive = false;
 let petState = 'boot';
 let idleSleeping = false;
 let expanded = false;
 let chatOpen = false;
-let isSuspended = false;
 
 // Attachments memory store (deleted after sending, on remove, or on chat close)
 const attachmentsMap = new Map();
@@ -147,6 +144,8 @@ function createWindow() {
   win.setAlwaysOnTop(true, 'floating');
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   win.setIgnoreMouseEvents(true, { forward: true });
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.once('ready-to-show', () => {
     if (!settings.petHidden) win.showInactive();
     buildTray();
@@ -163,13 +162,20 @@ const send = (channel, payload) => win?.webContents.send(channel, payload);
 const command = (type, extra = {}) => send('command', { type, ...extra });
 
 function applySettings(patch) {
+  const prevAccent = settings.notchAccent;
   const prevSize = settings.petSize;
   Object.assign(settings, patch);
-  saveSettings(settings);
+  try { saveSettings(settings); }
+  catch (err) {
+    if ('notchAccent' in patch) {
+      settings.notchAccent = prevAccent;
+      throw new Error('Could not save the accent color. Check file permissions.');
+    }
+    console.warn('Could not persist settings:', err.code);
+  }
   if (settings.petSize !== prevSize) win?.setBounds(stripBounds());
   if ('openAtLogin' in patch) app.setLoginItemSettings({ openAtLogin: settings.openAtLogin });
   if ('notchEnabled' in patch) setNotchEnabled(settings.notchEnabled);
-  if ('notchAccent' in patch) broadcastNotchSettings();
   if ('petHidden' in patch) {
     if (settings.petHidden && !chatOpen) win?.hide();
     else {
@@ -177,10 +183,10 @@ function applySettings(patch) {
       if (chatOpen) win?.setBounds(stripBounds());
     }
   }
-  send('settings', settings);
-  buildTray();
+  if (Object.keys(patch).some((key) => key !== 'notchAccent')) send('settings', settings);
+  if ('mob' in patch || 'petNames' in patch || 'petHidden' in patch) buildTray();
   broadcastSettings();
-  broadcastNotchChat();
+  if ('aiEnabled' in patch) broadcastNotchChat();
 }
 
 function settingsUiState() {
@@ -198,7 +204,7 @@ function settingsUiState() {
 /** Validated patch application for the Settings window (same effects as the old tray items). */
 function applySettingsPatch(patch) {
   const clean = {};
-  if (typeof patch.mob === 'string' && MOBS[patch.mob]) clean.mob = patch.mob;
+  if (typeof patch.mob === 'string' && Object.hasOwn(MOBS, patch.mob)) clean.mob = patch.mob;
   if (Object.values(SIZES).includes(patch.petSize)) clean.petSize = patch.petSize;
   if (typeof patch.autoWalk === 'boolean') clean.autoWalk = patch.autoWalk;
   if (typeof patch.openAtLogin === 'boolean') clean.openAtLogin = patch.openAtLogin;
@@ -225,7 +231,7 @@ function applySettingsPatch(patch) {
 }
 
 function savePetNameFromUi(mob, raw) {
-  if (!MOBS[mob]) return settings;
+  if (typeof mob !== 'string' || !Object.hasOwn(MOBS, mob)) return settings;
   const cleaned = cleanPetName(typeof raw === 'string' ? raw : '');
   const petNames = { ...(settings.petNames || {}) };
   if (cleaned) petNames[mob] = cleaned;
@@ -265,7 +271,6 @@ function openSetupWindow(reason = null) {
   const height = 480;
   const x = Math.round(workArea.x + (workArea.width - width) / 2);
   const y = Math.round(workArea.y + (workArea.height - height) / 2);
-  const iconPath = path.join(__dirname, 'ui', 'assets', 'logo.png');
 
   setupWin = new BrowserWindow({
     width,
@@ -302,46 +307,6 @@ function openSetupWindow(reason = null) {
 }
 
 const petName = () => settings.petNames?.[settings.mob] || '';
-
-function openNameWindow() {
-  nameMob = settings.mob;
-  if (nameWin) {
-    nameWin.loadFile(path.join(__dirname, 'ui', 'name.html'));
-    nameWin.show();
-    nameWin.focus();
-    return;
-  }
-
-  const { workArea } = screen.getPrimaryDisplay();
-  const width = 360;
-  const height = 250;
-  nameWin = new BrowserWindow({
-    width,
-    height,
-    x: Math.round(workArea.x + (workArea.width - width) / 2),
-    y: Math.round(workArea.y + (workArea.height - height) / 2),
-    useContentSize: true,
-    title: 'Name your pet',
-    icon: getAppIcon(),
-    resizable: false,
-    maximizable: false,
-    minimizable: false,
-    alwaysOnTop: true,
-    show: false,
-    webPreferences: {
-      preload: path.join(__dirname, 'ui', 'namePreload.cjs'),
-      contextIsolation: true,
-      sandbox: true,
-    },
-  });
-  nameWin.removeMenu();
-  nameWin.setMenuBarVisibility(false);
-  nameWin.webContents.on('will-navigate', (e) => e.preventDefault());
-  nameWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  nameWin.once('ready-to-show', () => nameWin.show());
-  nameWin.on('closed', () => (nameWin = null));
-  nameWin.loadFile(path.join(__dirname, 'ui', 'name.html'));
-}
 
 function openChatPanel(options = {}) {
   if (!settings.aiEnabled || !hasKey()) {
@@ -398,8 +363,9 @@ ipcMain.on('settings:set', (_e, patch) => {
   if (!patch || typeof patch !== 'object') return;
   const sanitized = { ...patch };
   delete sanitized.aiEnabled;
-  delete sanitized.petNames; // names are only changed through the name window
-  applySettingsPatch(sanitized);
+  delete sanitized.petNames; // names use the validated settings handler
+  try { applySettingsPatch(sanitized); }
+  catch (err) { console.warn('Could not apply settings:', err.message); }
 });
 ipcMain.on('pointer:over', (_e, over) => {
   if (captureActive) return;
@@ -428,8 +394,7 @@ ipcMain.on('chat:mode', (event, on) => {
   } else {
     win.setFocusable(false);
     win.setIgnoreMouseEvents(true, { forward: true });
-    // Clean up all pending attachments when chat closes
-    attachmentsMap.clear();
+    // The renderer releases its own draft. Notch chat and active sends share the store.
   }
   win.setBounds(stripBounds());
   // With the pet hidden, the window exists only while the standalone chat is open.
@@ -442,7 +407,7 @@ ipcMain.on('chat:mode', (event, on) => {
 });
 
 // IPC Handlers: Setup Window Resize to Fit Content
-ipcMain.on('setup:size', (event, { width, height }) => {
+ipcMain.on('setup:size', (event, { height }) => {
   if (!setupWin || event.sender.id !== setupWin.webContents.id) return;
   const currentDisplay = screen.getDisplayMatching(setupWin.getBounds());
   const maxH = Math.round(currentDisplay.workArea.height * 0.92);
@@ -456,11 +421,16 @@ ipcMain.handle('ai:status', () => ({
   enabled: !!settings.aiEnabled,
 }));
 
+let keyRequest = 0;
 ipcMain.handle('ai:test-and-save', async (e, key) => {
-  if (setupWin && e.sender.id !== setupWin.webContents.id) {
+  if (!setupWin || e.sender.id !== setupWin.webContents.id) {
     return { success: false, error: 'Unauthorized sender' };
   }
+  const request = ++keyRequest;
   const result = await testKey(key);
+  if (request !== keyRequest || !setupWin || e.sender !== setupWin.webContents) {
+    return { success: false, error: 'Key change cancelled.' };
+  }
   if (result.success) {
     saveKey(key);
     applySettings({ aiEnabled: true });
@@ -471,7 +441,9 @@ ipcMain.handle('ai:test-and-save', async (e, key) => {
   return result;
 });
 
-ipcMain.handle('ai:delete-key', async () => {
+ipcMain.handle('ai:delete-key', async (event) => {
+  if (!setupWin || event.sender !== setupWin.webContents) throw new Error('Unauthorized');
+  keyRequest++;
   deleteKey();
   applySettings({ aiEnabled: false });
   return { success: true };
@@ -490,32 +462,6 @@ ipcMain.handle('ai:copy-link', (e) => {
 
 ipcMain.on('ai:open-setup', (_e, reason) => {
   openSetupWindow(reason);
-});
-
-// IPC Handlers: Pet name window
-ipcMain.handle('pet-name:get', (event) => {
-  if (!nameWin || event.sender.id !== nameWin.webContents.id) throw new Error('Unauthorized');
-  return {
-    label: MOBS[nameMob] || 'Pet',
-    name: settings.petNames?.[nameMob] || '',
-    max: MAX_PET_NAME,
-  };
-});
-
-ipcMain.handle('pet-name:save', (event, raw) => {
-  if (!nameWin || event.sender.id !== nameWin.webContents.id) throw new Error('Unauthorized');
-  if (!MOBS[nameMob]) return { name: '' };
-  const name = cleanPetName(raw);
-  const petNames = { ...settings.petNames };
-  if (name) petNames[nameMob] = name;
-  else delete petNames[nameMob]; // empty name goes back to the default
-  applySettings({ petNames });
-  return { name };
-});
-
-ipcMain.on('pet-name:close', (event) => {
-  if (!nameWin || event.sender.id !== nameWin.webContents.id) return;
-  nameWin.close();
 });
 
 ipcMain.on('ai:close-setup', () => {
@@ -559,6 +505,7 @@ async function runChatRequest({ text, attachmentId }, runner) {
   }
 
   const attachment = attachmentId ? attachmentsMap.get(attachmentId) : null;
+  if (attachmentId && !attachment) return { error: 'Attachment unavailable. Please attach the file again.' };
   try {
     const reply = await runner(text || '', attachment);
     if (attachmentId) attachmentsMap.delete(attachmentId);
@@ -655,11 +602,9 @@ function processAndStoreCroppedImage(nativeImg, rect, display) {
 
 async function runCaptureFlow(opts = {}) {
   captureActive = true;
-  isSuspended = true;
 
   const sendResult = (result) => {
     if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
-      console.log(`[Capture] 7. Result sent (ok=${!!result.ok}, reason=${result.reason || 'none'})`);
       win.webContents.send('capture:result', result);
     }
   };
@@ -681,7 +626,6 @@ async function runCaptureFlow(opts = {}) {
 
     // 2. Hide windows and wait ~200ms
     win?.hide();
-    console.log('[Capture] 2. Windows hidden');
     await new Promise((r) => setTimeout(r, 200));
 
     // 3. Find display under cursor
@@ -710,7 +654,6 @@ async function runCaptureFlow(opts = {}) {
 
     const targetSource = sources.find((s) => s.display_id === String(display.id)) || sources[0];
     currentFrozenImage = targetSource.thumbnail;
-    console.log(`[Capture] 3. Screen capture taken (${nativeW}x${nativeH})`);
 
     // Detect all-black image on macOS as permission failure
     if (process.platform === 'darwin' && isAllBlackImage(currentFrozenImage)) {
@@ -725,7 +668,6 @@ async function runCaptureFlow(opts = {}) {
 
     // 5. Full-screen option (Shift-click)
     if (opts.fullScreen) {
-      console.log('[Capture] Full-screen capture requested (Shift-click), skipping overlay');
       const cropped = processAndStoreCroppedImage(currentFrozenImage, {
         x: 0,
         y: 0,
@@ -784,7 +726,6 @@ async function runCaptureFlow(opts = {}) {
       overlayWin.once('ready-to-show', () => {
         overlayWin.show();
         overlayWin.focus();
-        console.log('[Capture] 4. Overlay opened');
       });
 
       overlayWin.on('closed', () => {
@@ -798,7 +739,6 @@ async function runCaptureFlow(opts = {}) {
       overlayWin.loadFile(path.join(__dirname, 'ui', 'capture-overlay.html'));
     });
 
-    console.log('[Capture] 5. Confirmed or cancelled:', overlayResult?.confirmed ? 'confirmed' : overlayResult?.reason || 'cancelled');
 
     if (overlayResult?.confirmed && overlayResult?.rect) {
       const cropped = processAndStoreCroppedImage(currentFrozenImage, overlayResult.rect, display);
@@ -834,7 +774,6 @@ async function runCaptureFlow(opts = {}) {
     currentCropDisplay = null;
     overlayPromiseResolve = null;
     captureActive = false;
-    isSuspended = false;
 
     if (win && !win.isDestroyed()) {
       win.show();
@@ -842,17 +781,14 @@ async function runCaptureFlow(opts = {}) {
         win.focus();
       }
     }
-    console.log('[Capture] 6. Windows restored, captureActive=false');
   }
 }
 
 ipcMain.handle('chat:start-crop', async (event, opts = {}) => {
   if (!win || event.sender.id !== win.webContents.id) throw new Error('Unauthorized');
 
-  console.log('[Capture] 1. Start requested (fullScreen=' + !!opts?.fullScreen + ')');
 
   if (captureActive) {
-    console.log('[Capture] Start rejected: capture already in progress');
     return { ok: false, reason: 'already_running', message: 'A screen capture is already active.' };
   }
 
@@ -908,7 +844,6 @@ ipcMain.handle('system:open-external', (_e, url) => {
 
 // IPC Handlers: File Attachments
 async function pickAttachmentForWindow(parentWin) {
-  isSuspended = true;
 
   try {
     const { canceled, filePaths } = await dialog.showOpenDialog(parentWin, {
@@ -1007,8 +942,8 @@ async function pickAttachmentForWindow(parentWin) {
       // Check first 8KB for binary NUL bytes
       const fd = await fs.promises.open(filePath, 'r');
       const headBuf = Buffer.alloc(Math.min(8192, stats.size));
-      await fd.read(headBuf, 0, headBuf.length, 0);
-      await fd.close();
+      try { await fd.read(headBuf, 0, headBuf.length, 0); }
+      finally { await fd.close(); }
 
       for (let i = 0; i < headBuf.length; i++) {
         if (headBuf[i] === 0) {
@@ -1037,8 +972,8 @@ async function pickAttachmentForWindow(parentWin) {
     }
 
     return { error: 'I can read images and text/code files for now.' };
-  } finally {
-    isSuspended = false;
+  } catch {
+    return { error: 'Could not read this file. Check its location and permissions.' };
   }
 }
 
@@ -1073,6 +1008,7 @@ app.whenReady().then(() => {
     applySettingsPatch,
     savePetName: savePetNameFromUi,
     deleteAIKey: () => {
+      keyRequest++;
       deleteKey();
       applySettings({ aiEnabled: false });
     },

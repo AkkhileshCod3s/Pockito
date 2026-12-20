@@ -53,6 +53,7 @@ export class PsBridge {
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', this.scriptPath],
       { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }
     );
+    this.child.stdin.on('error', (err) => this.down('System bridge input failed: ' + err.message));
     this.child.stdout.setEncoding('utf8');
     this.child.stdout.on('data', (chunk) => this.feed(chunk));
     this.child.stderr.setEncoding('utf8');
@@ -101,6 +102,7 @@ export class PsBridge {
       } catch {
         continue;
       }
+      if (!msg || typeof msg !== 'object' || this.stopped) continue;
       if (msg.event === 'ready') {
         this.ready = msg;
         this.resolveReady?.(true);
@@ -138,7 +140,7 @@ export class PsBridge {
     const entry = { id, resolve: item.resolve, timer };
     this.pending.set(id, entry);
     try {
-      this.child.stdin.write(JSON.stringify({ id, cmd: item.cmd, ...item.extra }) + '\n');
+      this.child.stdin.write(JSON.stringify({ ...item.extra, id, cmd: item.cmd }) + '\n');
     } catch (err) {
       clearTimeout(timer);
       this.pending.delete(id);

@@ -21,7 +21,9 @@ export function saveStore(name, data) {
     const tmp = `${p}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(data));
     fs.renameSync(tmp, p);
+    return true;
   } catch (err) {
     console.warn(`[Notch] could not persist ${name}:`, err.message);
+    return false;
   }
 }

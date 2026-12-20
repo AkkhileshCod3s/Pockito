@@ -12,6 +12,7 @@
   --tile-line: rgba(255, 255, 255, 0.11);
   --blue: #4da3ff;
   --blue-deep: #2d82db;
+  --on-blue: #000;
   --accent-rgb: 77, 163, 255;
   --violet: #8b7bff;
   --green: #34d399;
@@ -257,7 +258,7 @@ button {
   border-radius: 10px;
   font-size: 12px;
   font-weight: 700;
-  color: #fff;
+  color: var(--on-blue);
   background: var(--blue-deep);
   border: 1px solid var(--blue);
   box-shadow: none;
@@ -293,7 +294,7 @@ button {
 
 .msg--user .msg__bubble {
   background: var(--blue-deep);
-  color: #fff;
+  color: var(--on-blue);
   border-bottom-right-radius: 4px;
   white-space: pre-wrap;
 }
@@ -584,7 +585,7 @@ button {
   place-items: center;
   border-radius: 10px;
   background: var(--blue-deep);
-  color: #fff;
+  color: var(--on-blue);
   box-shadow: none;
   transition: background 120ms ease, transform 90ms ease;
 }

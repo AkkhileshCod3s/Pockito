@@ -54,6 +54,7 @@ let appsCache = null;
 let appsLoading = null;
 let recents = loadStore('search-recents', []);
 if (!Array.isArray(recents)) recents = [];
+recents = recents.filter((r) => typeof r?.target === 'string' && typeof r.name === 'string');
 
 async function getApps() {
   if (appsCache) return appsCache;
@@ -159,9 +160,14 @@ export function createSearch() {
       if (!item || typeof item.target !== 'string') return { ok: false, error: 'Nothing to launch' };
       try {
         if (item.kind === 'setting') {
+          if (!SETTINGS_PAGES.some((s) => s.target === item.target)) return { ok: false, error: 'Unknown settings page' };
           await shell.openExternal(item.target);
         } else if (item.kind === 'app' && item.target.includes('!')) {
-          spawn('explorer.exe', [`shell:AppsFolder\\${item.target}`], { detached: true, windowsHide: true }).unref();
+          await new Promise((resolve, reject) => {
+            const child = spawn('explorer.exe', [`shell:AppsFolder\\${item.target}`], { detached: true, windowsHide: true });
+            child.once('error', reject);
+            child.once('spawn', () => { child.unref(); resolve(); });
+          });
         } else {
           const err = await shell.openPath(item.target);
           if (err) return { ok: false, error: err };

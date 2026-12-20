@@ -25,8 +25,6 @@ const DEV_URL = process.env.VITE_DEV_SERVER_URL;
 // The window is sized to exactly the visible card plus a transparent shadow
 // gutter (M). Nothing is painted outside the card, so there is no dark halo.
 const M = 26;
-const NOTCH_W = 220;
-const NOTCH_H = 36;
 const PANEL_H_W = 860;
 const PANEL_H_H = 560;
 // Fixed window sized to the expanded panel bounding box so hover events never
@@ -56,8 +54,8 @@ let deps = null;
 let ipcReady = false;
 let loggedBridgeFailure = false;
 let hotkeyOk = false;
-let expanded = false;
 let focusSettingsPending = false;
+let notchReady = false;
 
 let state = null;
 let shelfId = 1;
@@ -271,7 +269,14 @@ function startServices() {
   bluetooth = createBluetooth(bridge);
 
   clipboardHistory = createClipboardHistory(clipboard, bridge, (items) => {
-    pushUpdate({ clipboard: items });
+    // The original image stays in the main process for copy and drag.
+    const previews = items.map((item) => {
+      if (!item.thumbUrl) return item;
+      const preview = { ...item };
+      delete preview.dataUrl;
+      return preview;
+    });
+    pushUpdate({ clipboard: previews });
   });
   clipboardHistory.start();
 
@@ -290,12 +295,18 @@ function startServices() {
   bridge.onMedia = ((prev) => (rawData) => {
     const data = normalizeMedia(rawData);
     prev?.(data);
-    // The bridge only sends cover art when the track changes; keep the last one.
-    if (data && data.session && data.thumb == null && state.media?.session
-      && state.media.title === data.title && state.media.artist === data.artist) {
-      data.thumb = state.media.thumb || null;
+    const sameTrack = data.session && state.media?.session &&
+      state.media.title === data.title && state.media.artist === data.artist;
+    const keepThumb = sameTrack && data.thumb == null && state.media.thumb;
+    const signature = JSON.stringify({ ...data, thumb: undefined });
+    if (lastJson.get('media') === signature && (keepThumb || data.thumb === state.media?.thumb)) return;
+    lastJson.set('media', signature);
+    if (keepThumb) {
+      state.media = { ...data, thumb: state.media.thumb };
+      send('notch:update', { media: { ...data, keepThumb: true } });
+    } else {
+      pushUpdate({ media: data });
     }
-    pushIfChanged('media', data);
   })(bridge.onMedia);
   bridge.onDown = (reason) => {
     if (!loggedBridgeFailure) {
@@ -369,7 +380,7 @@ async function shelfTransfer(mode, ids) {
   for (const item of items) {
     try {
       const dest = uniqueDest(destDir, item.name);
-      if (mode === 'copy') fs.copyFileSync(item.path, dest);
+      if (mode === 'copy') await fs.promises.copyFile(item.path, dest, fs.constants.COPYFILE_EXCL);
       else fs.renameSync(item.path, dest);
       done++;
       movedIds.push(item.id);
@@ -401,7 +412,6 @@ function registerIpc() {
 
   ipcMain.on('notch:expand', (e, on, focus) => {
     if (!fromNotch(e)) return;
-    expanded = !!on;
     if (on) {
       if (focus) {
         notchWin.setFocusable(true);
@@ -591,7 +601,7 @@ function registerIpc() {
       try {
         if (!fs.existsSync(p)) continue;
       } catch { continue; }
-      if (state.shelf.some((i) => i.path === p)) continue;
+      if (state.shelf.some((i) => i.path === p) || added.some((i) => i.path === p)) continue;
       added.push({ id: shelfId++, name: path.basename(p), path: p, ext: path.extname(p).toLowerCase().replace('.', '') });
     }
     if (added.length) pushUpdate({ shelf: [...state.shelf, ...added].slice(0, 12) });
@@ -649,9 +659,9 @@ function registerIpc() {
     if (!fromNotch(e) || !notes) return null;
     return notes.save(note);
   });
-  ipcMain.on('notch:notes-delete', (e, id) => {
+  ipcMain.handle('notch:notes-delete', (e, id) => {
     if (!fromNotch(e)) return;
-    notes?.remove(Number(id));
+    return notes?.remove(Number(id));
   });
 
   /* ---------- reminders ---------- */
@@ -681,11 +691,19 @@ function registerIpc() {
   /* ---------- tools ---------- */
   ipcMain.handle('notch:snip', async (e, mode) => {
     if (!fromNotch(e) || !tools) return { ok: false, error: 'Unavailable' };
-    const wasVisible = notchWin.isVisible();
-    if (wasVisible) notchWin.hide();
+    const owner = notchWin;
+    const wasVisible = owner.isVisible();
+    if (wasVisible) owner.hide();
     await new Promise((r) => setTimeout(r, 180));
-    const res = mode === 'full' ? await tools.captureFull() : await tools.snipArea();
-    if (notchWin && !notchWin.isDestroyed() && wasVisible) notchWin.showInactive();
+    if (notchWin !== owner || !tools) return { ok: false, error: 'Capture cancelled' };
+    let res;
+    try {
+      res = mode === 'full' ? await tools.captureFull() : await tools.snipArea();
+    } catch {
+      return { ok: false, error: 'Capture failed' };
+    } finally {
+      if (notchWin === owner && !owner.isDestroyed() && wasVisible) owner.showInactive();
+    }
     if (res.ok) feed?.add('Screenshot saved', path.basename(res.data.path), 'Tools');
     return res;
   });
@@ -822,12 +840,11 @@ export function broadcastNotchSettings() {
 }
 
 export function openNotchSettings() {
-  if (!notchWin || notchWin.isDestroyed()) {
+  if (!notchWin || notchWin.isDestroyed() || !notchReady) {
     focusSettingsPending = true;
     return;
   }
   if (!notchWin.isVisible()) notchWin.showInactive();
-  expanded = true;
   applyCenteredBounds();
   notchWin.setFocusable(true);
   notchWin.focus();
@@ -838,13 +855,13 @@ export function setNotchEnabled(on) {
   if (on) {
     if (notchWin && !notchWin.isDestroyed()) return;
     state = freshState();
-    expanded = false;
     loggedBridgeFailure = false;
     refreshing.clear();
     lastJson.clear();
     const bounds = centeredBounds();
     lowBatteryAlerted = false;
 
+    notchReady = false;
     notchWin = new BrowserWindow({
       ...bounds,
       title: 'Pockito Notch',
@@ -874,7 +891,10 @@ export function setNotchEnabled(on) {
     notchWin.setIgnoreMouseEvents(true, { forward: true });
     notchWin.webContents.on('will-navigate', (e) => e.preventDefault());
     notchWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    const createdWindow = notchWin;
     notchWin.once('ready-to-show', () => {
+      if (notchWin !== createdWindow || createdWindow.isDestroyed()) return;
+      notchReady = true;
       notchWin.showInactive();
       startServices();
       console.log('[Notch] panel ready');
@@ -885,6 +905,7 @@ export function setNotchEnabled(on) {
     });
     notchWin.on('blur', () => send('notch:collapse'));
     notchWin.on('closed', () => {
+      if (notchWin !== createdWindow) return;
       notchWin = null;
       stopServices();
     });
@@ -911,7 +932,6 @@ export function setNotchEnabled(on) {
     notchWin = null;
     stopServices();
     state = freshState();
-    expanded = false;
     loggedBridgeFailure = false;
     refreshing.clear();
     lastJson.clear();

@@ -1,8 +1,10 @@
+import './ChatPanel.css';
 import * as THREE from 'three';
 import { MOBS } from '../mobs/index.js';
 import { ACTIONS } from '../character/states.js';
 import { EXPRESSION_NAMES } from '../face/expressions.js';
-import { renderMarkdown, bindMarkdownInteractions } from '../ui/markdown.js';
+import { syncMessages } from '../ui/chatMessages.js';
+import { bindMarkdownInteractions } from '../ui/markdown.js';
 import logoUrl from '../../build/icon-256.png?inline';
 
 const _point = new THREE.Vector3();
@@ -38,8 +40,7 @@ export class ChatPanel {
     this.isCapturing = false;
     this.currentAttachment = null;
     this.messages = []; // in-memory history of last ~10 messages
-    this.lastSentText = '';
-    this.lastSentAttachment = null;
+    this.sending = false;
 
     // Dragging the panel by its header: offset from the anchored position, applied as a GPU transform.
     this.isDragging = false;
@@ -51,7 +52,9 @@ export class ChatPanel {
     this.tailLeft = -1;
 
     this.#buildDOM(parent);
-    this.#injectStyles();
+    this.el.style.setProperty('--panel-w', `${PANEL_W}px`);
+    this.el.style.setProperty('--input-min-h', `${INPUT_MIN_H}px`);
+    this.el.style.setProperty('--input-max-h', `${INPUT_MAX_H}px`);
     this.#bindEvents();
     this.#listenCaptureResult();
   }
@@ -210,518 +213,6 @@ export class ChatPanel {
 
     this.footer.appendChild(this.inputRow);
     parent.appendChild(this.el);
-  }
-
-  #injectStyles() {
-    if (document.getElementById('pockito-chat-card-style')) return;
-    const style = document.createElement('style');
-    style.id = 'pockito-chat-card-style';
-    style.textContent = `
-      .pockito-chat-card {
-        position: fixed;
-        z-index: 9998;
-        width: ${PANEL_W}px;
-        box-sizing: border-box;
-        /* Header + footer are solid white. Only the message area is see-through.
-           Tweak: --glass-body (0 = fully clear, 1 = solid) and --glass-bubble (reply bubbles). */
-        --glass-body: rgba(255, 255, 255, 0.10);
-        --glass-bubble: rgba(255, 255, 255, 0.96);
-        background: transparent;
-        border: 1px solid rgba(255, 255, 255, 0.75);
-        border-radius: 18px;
-        box-shadow:
-          0 12px 32px rgba(10, 20, 45, 0.28),
-          0 2px 6px rgba(10, 20, 45, 0.14);
-        display: flex;
-        flex-direction: column;
-        opacity: 0;
-        pointer-events: auto;
-        transform: translate3d(var(--dx, 0px), var(--dy, 0px), 0) scale(0.96);
-        transition: opacity 140ms ease, transform 140ms ease;
-        font-family: ui-rounded, "SF Pro Rounded", "Segoe UI", system-ui, sans-serif;
-        color: #26324a;
-        user-select: none;
-        -webkit-user-select: none;
-      }
-      .pockito-chat-card.visible {
-        opacity: 1;
-        transform: translate3d(var(--dx, 0px), var(--dy, 0px), 0) scale(1);
-      }
-      .pockito-chat-card.dragging {
-        transition: none;
-        will-change: transform;
-      }
-      .pockito-chat-card.faded {
-        opacity: 0;
-        pointer-events: none;
-      }
-      .pockito-chat-card.hidden {
-        display: none;
-      }
-      /* Speech Bubble Tail */
-      .chat-card__tail {
-        position: absolute;
-        width: 14px;
-        height: 8px;
-        background: #ffffff;
-        z-index: 10;
-      }
-      .chat-card__tail.tail-down {
-        bottom: -7px;
-        clip-path: polygon(0 0, 100% 0, 50% 100%);
-      }
-      .chat-card__tail.tail-up {
-        top: -7px;
-        clip-path: polygon(50% 0, 0 100%, 100% 100%);
-        background: #ffffff;
-      }
-      /* Header: logo + name (top left), close (top right) */
-      .chat-card__header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        padding: 9px 10px 9px 12px;
-        background: #ffffff;
-        border-bottom: 1px solid #e3ecf7;
-        border-radius: 17px 17px 0 0;
-        cursor: grab;
-        touch-action: none;
-      }
-      .pockito-chat-card.dragging .chat-card__header {
-        cursor: grabbing;
-      }
-      .chat-card__brand {
-        display: flex;
-        align-items: center;
-        gap: 9px;
-        min-width: 0;
-        pointer-events: none;
-      }
-      .chat-card__logo {
-        width: 30px;
-        height: 30px;
-        border-radius: 8px;
-        flex-shrink: 0;
-        display: block;
-        box-shadow: 0 1px 3px rgba(24, 48, 92, 0.25);
-        image-rendering: auto;
-      }
-      .chat-card__titles {
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-        line-height: 1.15;
-      }
-      .chat-card__title {
-        font-size: 14px;
-        font-weight: 800;
-        letter-spacing: 0.2px;
-        color: #12376b;
-      }
-      .chat-card__subtitle {
-        font-size: 10.5px;
-        font-weight: 600;
-        color: #34445f;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        max-width: 230px;
-      }
-      /* Close button */
-      .chat-card__btn-close {
-        width: 24px;
-        height: 24px;
-        flex-shrink: 0;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        background: transparent;
-        border: none;
-        border-radius: 8px;
-        color: #3d4d68;
-        cursor: pointer;
-        padding: 0;
-        transition: background 120ms ease, color 120ms ease;
-      }
-      .chat-card__btn-close:hover {
-        background: #fee2e2;
-        color: #dc2626;
-      }
-      /* Body */
-      .chat-card__body {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        padding: 10px 12px;
-        background: var(--glass-body);
-      }
-      /* Footer: solid white */
-      .chat-card__footer {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        padding: 8px 12px 12px 12px;
-        background: #ffffff;
-        border-top: 1px solid #e3ecf7;
-        border-radius: 0 0 17px 17px;
-      }
-      /* Messages List */
-      .chat-card__msg-list {
-        max-height: 210px;
-        min-height: 56px;
-        overflow-y: auto;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        padding-right: 4px;
-      }
-      .chat-card__msg-list::-webkit-scrollbar {
-        width: 4px;
-      }
-      .chat-card__msg-list::-webkit-scrollbar-thumb {
-        background: rgba(40, 60, 95, 0.35);
-        border-radius: 4px;
-      }
-      .chat-card__empty {
-        margin: auto;
-        padding: 7px 12px;
-        text-align: center;
-        font-size: 11.5px;
-        line-height: 1.45;
-        font-weight: 600;
-        color: #26324a;
-        background: rgba(255, 255, 255, 0.92);
-        border-radius: 12px;
-        box-shadow: 0 1px 4px rgba(10, 20, 45, 0.15);
-      }
-      .chat-msg {
-        display: flex;
-        max-width: 88%;
-      }
-      .chat-msg--user {
-        align-self: flex-end;
-      }
-      .chat-msg--pet {
-        align-self: flex-start;
-      }
-      .chat-msg__bubble {
-        padding: 7px 11px;
-        border-radius: 14px;
-        font-size: 12.5px;
-        line-height: 1.42;
-        word-break: break-word;
-        user-select: text;
-        -webkit-user-select: text;
-      }
-      .chat-msg--user .chat-msg__bubble {
-        background: linear-gradient(180deg, #3d9cf2 0%, #2d82db 100%);
-        color: #ffffff;
-        border-bottom-right-radius: 4px;
-        box-shadow: 0 2px 6px rgba(10, 20, 45, 0.25);
-        white-space: pre-wrap;
-      }
-      .chat-msg--pet .chat-msg__bubble {
-        background: var(--glass-bubble);
-        color: #172033;
-        border-bottom-left-radius: 4px;
-        border: 1px solid rgba(255, 255, 255, 0.9);
-        box-shadow: 0 2px 6px rgba(10, 20, 45, 0.22);
-        white-space: normal;
-      }
-      .chat-msg--error .chat-msg__bubble {
-        background: rgba(255, 241, 241, 0.94);
-        color: #a11d33;
-        border: 1px solid #f6b8c0;
-        white-space: pre-wrap;
-      }
-      /* Markdown formatting in pet messages */
-      .chat-msg--pet .chat-msg__bubble p {
-        margin: 0 0 6px 0;
-      }
-      .chat-msg--pet .chat-msg__bubble p:last-child {
-        margin-bottom: 0;
-      }
-      .chat-msg--pet .chat-msg__bubble ul,
-      .chat-msg--pet .chat-msg__bubble ol {
-        margin: 4px 0 6px 0;
-        padding-left: 1.3em;
-      }
-      .chat-msg--pet .chat-msg__bubble li {
-        margin-bottom: 2px;
-      }
-      .chat-msg--pet .chat-msg__bubble blockquote {
-        margin: 4px 0;
-        padding: 2px 8px;
-        border-left: 3px solid #94a3b8;
-        color: #475569;
-        font-style: italic;
-      }
-      .chat-msg--pet .chat-msg__bubble table {
-        border-collapse: collapse;
-        width: 100%;
-        margin: 6px 0;
-        font-size: 11px;
-      }
-      .chat-msg--pet .chat-msg__bubble th,
-      .chat-msg--pet .chat-msg__bubble td {
-        border: 1px solid #94a3b8;
-        padding: 4px 6px;
-        text-align: left;
-      }
-      .chat-msg--pet .chat-msg__bubble th {
-        background: rgba(0, 0, 0, 0.05);
-        font-weight: 600;
-      }
-      .chat-msg--pet .chat-msg__bubble code:not(pre code) {
-        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-        font-size: 0.9em;
-        background: rgba(15, 30, 60, 0.10);
-        padding: 2px 4px;
-        border-radius: 4px;
-      }
-      .chat-msg--pet .chat-msg__bubble a.pockito-ext-link {
-        color: #1d4ed8;
-        text-decoration: underline;
-        cursor: pointer;
-        word-break: break-all;
-      }
-      /* Code Blocks */
-      .code-block-wrapper {
-        margin: 6px 0;
-        border-radius: 8px;
-        overflow: hidden;
-        background: rgba(30, 30, 46, 0.96);
-        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
-      }
-      .code-block-header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        background: rgba(24, 24, 37, 0.98);
-        padding: 3px 8px;
-        border-bottom: 1px solid #313244;
-        font-family: ui-monospace, monospace;
-        font-size: 10px;
-        color: #cdd6f4;
-      }
-      .code-lang {
-        font-weight: 700;
-        letter-spacing: 0.5px;
-        opacity: 0.8;
-      }
-      .code-copy-btn {
-        background: rgba(255, 255, 255, 0.1);
-        border: 1px solid rgba(255, 255, 255, 0.15);
-        border-radius: 4px;
-        color: #cdd6f4;
-        font-size: 10px;
-        padding: 1px 6px;
-        cursor: pointer;
-        transition: background 120ms;
-      }
-      .code-copy-btn:hover {
-        background: rgba(255, 255, 255, 0.2);
-      }
-      .code-copy-btn.copied {
-        background: #10b981;
-        color: #ffffff;
-        border-color: #10b981;
-      }
-      .code-block-wrapper pre {
-        margin: 0;
-        padding: 8px 10px;
-        overflow-x: auto;
-        font-family: Consolas, Menlo, Monaco, monospace;
-        font-size: 11px;
-        line-height: 1.4;
-        color: #cdd6f4;
-      }
-      .code-block-wrapper code {
-        font-family: inherit;
-        font-size: inherit;
-        background: transparent;
-        padding: 0;
-        white-space: pre;
-      }
-      /* Syntax Highlighting */
-      .hljs-keyword, .hljs-selector-tag { color: #cba6f7; font-weight: 600; }
-      .hljs-string, .hljs-addition { color: #a6e3a1; }
-      .hljs-number, .hljs-literal { color: #fab387; }
-      .hljs-comment, .hljs-quote { color: #6c7086; font-style: italic; }
-      .hljs-title, .hljs-section, .hljs-function { color: #89b4fa; }
-      .hljs-variable, .hljs-template-variable { color: #f38ba8; }
-      .hljs-attr, .hljs-attribute { color: #f9e2af; }
-      .hljs-built_in { color: #94e2d5; }
-      .hljs-type, .hljs-class { color: #f9e2af; }
-      .hljs-subst, .hljs-punctuation { color: #cdd6f4; }
-      /* Thinking Dots */
-      .chat-msg--thinking .chat-msg__bubble {
-        display: inline-flex;
-        gap: 4px;
-        align-items: center;
-        padding: 6px 10px;
-      }
-      .chat-dot {
-        width: 5px;
-        height: 5px;
-        border-radius: 50%;
-        background: #50c3f5;
-        animation: chatDotPulse 1.2s infinite ease-in-out;
-      }
-      .chat-dot:nth-child(2) { animation-delay: 0.2s; background: #f2a65a; }
-      .chat-dot:nth-child(3) { animation-delay: 0.4s; background: #f58aa5; }
-      @keyframes chatDotPulse {
-        0%, 100% { transform: scale(0.8); opacity: 0.5; }
-        50% { transform: scale(1.2); opacity: 1; }
-      }
-      /* Attachment Chip */
-      .chat-card__attachment-row {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-      }
-      .chat-chip {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        background: #f1f5f9;
-        border: 1px solid rgba(45, 130, 219, 0.3);
-        border-radius: 10px;
-        padding: 3px 8px;
-        font-size: 11px;
-        color: #334155;
-        max-width: 100%;
-      }
-      .chat-chip__thumb {
-        width: 22px;
-        height: 22px;
-        border-radius: 4px;
-        object-fit: cover;
-        border: 1px solid rgba(0, 0, 0, 0.1);
-      }
-      .chat-chip__icon {
-        font-size: 13px;
-      }
-      .chat-chip__name {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        max-width: 180px;
-      }
-      .chat-chip__remove {
-        background: none;
-        border: none;
-        color: #64748b;
-        cursor: pointer;
-        font-size: 14px;
-        font-weight: 700;
-        line-height: 1;
-        padding: 0 2px;
-      }
-      .chat-chip__remove:hover {
-        color: #ef4444;
-      }
-      .chat-chip__spinner {
-        color: #50c3f5;
-        font-weight: 700;
-        animation: chatDotPulse 1s infinite;
-      }
-      /* Input Row: one slim pill holding [camera] [attach] [text] [send] */
-      .chat-card__input-row {
-        display: flex;
-        align-items: flex-end;
-        gap: 3px;
-        padding: 3px;
-        background: #f1f6fc;
-        border: 1px solid #d6e3f4;
-        border-radius: 18px;
-        transition: border-color 120ms ease, box-shadow 120ms ease, background 120ms ease;
-      }
-      .chat-card__input-row:focus-within {
-        background: #ffffff;
-        border-color: #2d82db;
-        box-shadow: 0 0 0 3px rgba(45, 130, 219, 0.16);
-      }
-      .chat-btn-action {
-        width: 24px;
-        height: 24px;
-        flex-shrink: 0;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        background: transparent;
-        border: none;
-        border-radius: 50%;
-        padding: 0;
-        color: #3d5373;
-        cursor: pointer;
-        transition: background 120ms ease, color 120ms ease;
-      }
-      .chat-btn-action:hover:not(:disabled) {
-        background: rgba(45, 130, 219, 0.12);
-        color: #2d82db;
-      }
-      .chat-btn-action:disabled {
-        opacity: 0.4;
-        cursor: not-allowed;
-      }
-      .chat-card__textarea {
-        flex: 1;
-        min-width: 0;
-        box-sizing: border-box;
-        background: transparent;
-        border: none;
-        border-radius: 0;
-        padding: 3px 4px;
-        font-family: inherit;
-        font-size: 12.5px;
-        line-height: 16px;
-        color: #172033;
-        outline: none;
-        resize: none;
-        height: ${INPUT_MIN_H}px;
-        min-height: ${INPUT_MIN_H}px;
-        max-height: ${INPUT_MAX_H}px;
-        box-shadow: none;
-        user-select: text !important;
-        -webkit-user-select: text !important;
-      }
-      .chat-card__textarea::placeholder {
-        color: #5b6b82;
-      }
-      .chat-btn-send {
-        width: 24px;
-        height: 24px;
-        flex-shrink: 0;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        background: linear-gradient(180deg, #4fbcf6 0%, #2d82db 100%);
-        border: none;
-        border-radius: 50%;
-        padding: 0;
-        color: #ffffff;
-        cursor: pointer;
-        box-shadow: 0 1px 3px rgba(45, 130, 219, 0.45);
-        transition: transform 80ms ease, filter 120ms ease;
-      }
-      .chat-btn-send:hover:not(:disabled) {
-        filter: brightness(1.08);
-      }
-      .chat-btn-send:active:not(:disabled) {
-        transform: scale(0.94);
-      }
-      .chat-btn-send:disabled {
-        opacity: 0.4;
-        cursor: not-allowed;
-        box-shadow: none;
-      }
-      .hidden {
-        display: none !important;
-      }
-    `;
-    document.head.appendChild(style);
   }
 
   #bindEvents() {
@@ -992,12 +483,10 @@ export class ChatPanel {
     targetLeft = Math.max(margin, Math.min(window.innerWidth - cardW - margin, targetLeft));
 
     let targetTop = py - cardH - 14;
-    let tailDown = true;
 
     // If not enough room above pet, position below pet
     if (targetTop < margin) {
       targetTop = basePy + 14;
-      tailDown = false;
     }
 
     targetTop = Math.max(margin, Math.min(window.innerHeight - cardH - margin, targetTop));
@@ -1036,7 +525,7 @@ export class ChatPanel {
   #updateSendState() {
     const hasText = this.textarea.value.trim().length > 0;
     const hasAttachment = !!this.currentAttachment;
-    const isReady = !this.isProcessingAttachment && (hasText || hasAttachment);
+    const isReady = !this.sending && !this.isProcessingAttachment && (hasText || hasAttachment);
     this.btnSend.disabled = !isReady;
   }
 
@@ -1053,31 +542,15 @@ export class ChatPanel {
     const isNearBottom =
       this.msgList.scrollHeight - this.msgList.scrollTop - this.msgList.clientHeight < 48;
 
-    this.msgList.textContent = '';
     if (this.messages.length === 0) {
+      this.msgList.textContent = '';
       const empty = document.createElement('div');
       empty.className = 'chat-card__empty';
       empty.textContent = 'Ask anything, or attach a screenshot or file.';
-      this.msgList.appendChild(empty);
+      this.msgList.append(empty, this.thinkingBubble);
+    } else {
+      syncMessages(this.msgList, this.messages, 'chat-msg', this.thinkingBubble);
     }
-    for (const msg of this.messages) {
-      const msgWrap = document.createElement('div');
-      msgWrap.className = `chat-msg chat-msg--${msg.role}${msg.isError ? ' chat-msg--error' : ''}`;
-
-      const bubble = document.createElement('div');
-      bubble.className = 'chat-msg__bubble';
-      if (msg.role === 'pet' && !msg.isError) {
-        bubble.innerHTML = renderMarkdown(msg.text);
-      } else {
-        bubble.textContent = msg.text;
-      }
-
-      msgWrap.appendChild(bubble);
-      this.msgList.appendChild(msgWrap);
-    }
-
-    // Thinking indicator stays at bottom when active
-    this.msgList.appendChild(this.thinkingBubble);
 
     // Auto-scroll to bottom only if user was near bottom
     if (isNearBottom) {
@@ -1105,10 +578,14 @@ export class ChatPanel {
     const attachment = this.currentAttachment;
 
     if (!text && !attachment) return;
-    if (this.isProcessingAttachment) return;
-
-    this.lastSentText = text;
-    this.lastSentAttachment = attachment;
+    if (this.sending || this.isProcessingAttachment) return;
+    this.sending = true;
+    const restoreDraft = () => {
+      if (!this.textarea.value) this.textarea.value = text;
+      if (!attachment) return;
+      if (this.isOpen && !this.currentAttachment) this.setAttachment(attachment);
+      else this.host?.deleteAttachment?.(attachment.id);
+    };
 
     // Add user message to list
     let userMsgText = text;
@@ -1135,10 +612,7 @@ export class ChatPanel {
         this.addMessage({ role: 'pet', text: reply.error, isError: true });
         this.character.trigger('oops', { then: 'idle' }, true);
         // Put text back into input for retry
-        this.textarea.value = this.lastSentText;
-        this.currentAttachment = this.lastSentAttachment;
-        if (this.currentAttachment) this.#showAttachmentChip(this.currentAttachment);
-        this.#updateSendState();
+        restoreDraft();
         return;
       }
 
@@ -1159,9 +633,9 @@ export class ChatPanel {
       this.showThinking(false);
       this.addMessage({ role: 'pet', text: err.message || 'Something went wrong.', isError: true });
       this.character.trigger('oops', { then: 'idle' }, true);
-      this.textarea.value = this.lastSentText;
-      this.currentAttachment = this.lastSentAttachment;
-      if (this.currentAttachment) this.#showAttachmentChip(this.currentAttachment);
+      restoreDraft();
+    } finally {
+      this.sending = false;
       this.#updateSendState();
     }
   }
@@ -1255,6 +729,7 @@ export class ChatPanel {
   }
 
   setAttachment(attachment) {
+    if (this.currentAttachment && this.currentAttachment.id !== attachment.id) this.removeAttachment();
     this.currentAttachment = attachment;
     this.#showAttachmentChip(attachment);
     this.#updateSendState();

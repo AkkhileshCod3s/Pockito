@@ -8,6 +8,7 @@ const MAX_ITEMS = 40;
 export function createFeed(onChange, onAdd) {
   let items = loadStore('feed', []);
   if (!Array.isArray(items)) items = [];
+  items = items.filter((item) => Number.isSafeInteger(item?.id));
   let nextId = items.reduce((m, i) => Math.max(m, i.id || 0), 0) + 1;
 
   const unread = () => items.filter((i) => !i.read).length;

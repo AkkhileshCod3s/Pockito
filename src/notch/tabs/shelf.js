@@ -40,7 +40,7 @@ export function create(ctx) {
     const items = ctx.state.shelf || [];
     emptyEl.hidden = items.length > 0;
     chipsEl.innerHTML = items.map((it) => {
-      const color = EXT_COLORS[it.ext] || 'var(--blue)';
+      const color = EXT_COLORS[it.ext] || 'var(--accent-ink)';
       return `<div class="shelf-chip" data-id="${it.id}" draggable="true" title="${esc(it.path)}">
         <span class="shelf-chip__ext" style="--ext-color:${color}">${esc((it.ext || 'file').slice(0, 4).toUpperCase())}</span>
         <span class="shelf-chip__name">${esc(it.name)}</span>

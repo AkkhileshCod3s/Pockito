@@ -1,5 +1,5 @@
 import { ICONS, WEATHER_ICONS } from '../icons.js';
-import { esc, h, fmtBytes, fmtTime } from '../util.js';
+import { tabPoll, esc, h, fmtBytes, fmtTime } from '../util.js';
 
 export function create(ctx) {
   const el = h('div', 'view view--widgets');
@@ -92,9 +92,14 @@ export function create(ctx) {
   const plusBtn = el.querySelector('.timer-plus');
   const cancelBtn = el.querySelector('.timer-cancel');
 
+  let controlState;
   function renderTimer() {
     const t = ctx.timer.status();
-    display.textContent = fmtTime(t.remainingSec);
+    const time = fmtTime(t.remainingSec);
+    if (display.textContent !== time) display.textContent = time;
+    const key = [t.running, t.paused, t.totalMin].join('/');
+    if (controlState === key) return;
+    controlState = key;
     display.classList.toggle('is-live', t.running);
     stateEl.textContent = t.running ? (t.paused ? 'Paused' : 'Running') : '';
     toggleBtn.disabled = !t.running;
@@ -111,7 +116,6 @@ export function create(ctx) {
   plusBtn.addEventListener('click', () => { ctx.timer.add(5); renderTimer(); });
   cancelBtn.addEventListener('click', () => { ctx.timer.cancel(); renderTimer(); });
 
-  const ticker = setInterval(renderTimer, 500);
 
   loadWeather(false);
   loadDisks();
@@ -120,6 +124,6 @@ export function create(ctx) {
   return {
     el,
     onState(patch) { if ('timer' in patch) renderTimer(); },
-    destroy() { clearInterval(ticker); },
+    ...tabPoll(renderTimer, 500),
   };
 }

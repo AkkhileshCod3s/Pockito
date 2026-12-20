@@ -58,6 +58,7 @@ let notchTranscript = [];
 
 // In-memory cache of model IDs this key can access for the current session
 let cachedModels = null;
+let keyVersion = 0;
 
 export function clearTranscript() {
   transcript = [];
@@ -110,8 +111,12 @@ export function saveKey(key) {
   const encrypted = safeStorage.encryptString(trimmed);
   const target = keyFilePath();
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, encrypted);
+  fs.writeFileSync(target + '.tmp', encrypted, { mode: 0o600 });
+  try { fs.renameSync(target + '.tmp', target); }
+  finally { try { fs.unlinkSync(target + '.tmp'); } catch {} }
 
+  keyVersion++;
+  cachedModels = null;
   // Refresh available models in memory after a key is saved
   fetchAvailableModels(trimmed, true).catch(() => {});
 }
@@ -120,13 +125,14 @@ export function saveKey(key) {
  * Deletes any stored API key and resets session model cache.
  */
 export function deleteKey() {
+  keyVersion++;
   cachedModels = null;
   try {
     if (fs.existsSync(keyFilePath())) {
       fs.unlinkSync(keyFilePath());
     }
-  } catch (err) {
-    console.error('Failed to remove key file:', err);
+  } catch {
+    throw new Error('Could not remove the saved key. Check file permissions.');
   }
 }
 
@@ -134,6 +140,7 @@ export function deleteKey() {
  * Fetches available models for the given or stored key and caches them in memory.
  */
 export async function fetchAvailableModels(apiKey = null, force = false) {
+  const version = keyVersion;
   if (cachedModels && cachedModels.length > 0 && !force) {
     return cachedModels;
   }
@@ -151,19 +158,19 @@ export async function fetchAvailableModels(apiKey = null, force = false) {
       },
       signal: controller.signal,
     });
-    clearTimeout(timer);
-
     if (res.ok) {
       const body = await res.json();
       const models = (body.data || [])
         .map((m) => (typeof m === 'string' ? m : m.id))
         .filter(Boolean);
-      if (models.length > 0) {
+      if (version === keyVersion && models.length > 0) {
         cachedModels = models;
         return cachedModels;
       }
     }
   } catch {
+    return cachedModels || [];
+  } finally {
     clearTimeout(timer);
   }
   return cachedModels || [];
@@ -190,18 +197,9 @@ export async function testKey(apiKey) {
       },
       signal: controller.signal,
     });
-    clearTimeout(timer);
-
     if (res.ok) {
-      try {
-        const body = await res.json();
-        const models = (body.data || [])
-          .map((m) => (typeof m === 'string' ? m : m.id))
-          .filter(Boolean);
-        if (models.length > 0) {
-          cachedModels = models;
-        }
-      } catch {}
+      // Only saveKey may switch the active key's model cache.
+      await res.body?.cancel().catch(() => {});
       return { success: true };
     }
 
@@ -235,7 +233,6 @@ export async function testKey(apiKey) {
       error: errorDetail,
     };
   } catch (err) {
-    clearTimeout(timer);
     return {
       success: false,
       status: 0,
@@ -243,6 +240,8 @@ export async function testKey(apiKey) {
         ? 'Connection timed out (30s). Please check your internet connection.'
         : 'Could not reach Groq. Please check your internet connection.',
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -396,8 +395,6 @@ async function callGroqChat({ messages, model = MODEL_TEXT_DEFAULT, maxTokens = 
       body: JSON.stringify(requestBody),
       signal: controller.signal,
     });
-    clearTimeout(timer);
-
     if (res.ok) {
       const data = await res.json();
       const content = data.choices?.[0]?.message?.content || '{}';
@@ -433,13 +430,14 @@ async function callGroqChat({ messages, model = MODEL_TEXT_DEFAULT, maxTokens = 
 
     throw error;
   } catch (err) {
-    clearTimeout(timer);
     if (err.name === 'AbortError') {
       const timeoutErr = new Error('Groq request timed out (30s). Please check your internet connection.');
       timeoutErr.status = 0;
       throw timeoutErr;
     }
     throw err;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -450,7 +448,7 @@ async function runChatTurn({ userText = '', attachment = null, systemPrompt, his
   let transcriptNote = userText.trim();
 
   // If text or code file attached, embed with boundary markers
-  if (attachment?.kind === 'text' && attachment?.content) {
+  if (attachment?.kind === 'text' && typeof attachment.content === 'string') {
     promptContent = `[Attached file: ${attachment.name}]\n${attachment.content}\n[End of file]\n\n${promptContent || 'Please look at this file.'}`;
     transcriptNote = `${transcriptNote ? transcriptNote + ' ' : ''}[attached: ${attachment.name}]`;
   } else if (hasImage) {
@@ -573,8 +571,9 @@ async function runChatTurn({ userText = '', attachment = null, systemPrompt, his
 export async function chat({ userText = '', attachment = null, mobName = 'bluefish', petName = '' }) {
   const hasImage = attachment?.kind === 'image' && !!attachment?.dataUrl;
   const systemPrompt = getPetSystemPrompt(mobName, { hasImage, petName });
-  const { reply, transcriptNote } = await runChatTurn({ userText, attachment, systemPrompt, history: transcript });
-  if (transcriptNote) {
+  const history = transcript;
+  const { reply, transcriptNote } = await runChatTurn({ userText, attachment, systemPrompt, history });
+  if (transcriptNote && history === transcript) {
     transcript.push({ role: 'user', content: transcriptNote });
     transcript.push({ role: 'assistant', content: JSON.stringify(reply) });
   }
@@ -587,9 +586,10 @@ export async function chat({ userText = '', attachment = null, mobName = 'bluefi
 export async function chatNotch({ userText = '', attachment = null }) {
   const hasImage = attachment?.kind === 'image' && !!attachment?.dataUrl;
   const systemPrompt = getNotchSystemPrompt({ hasImage });
-  const { reply, transcriptNote } = await runChatTurn({ userText, attachment, systemPrompt, history: notchTranscript });
+  const history = notchTranscript;
+  const { reply, transcriptNote } = await runChatTurn({ userText, attachment, systemPrompt, history });
   const text = typeof reply?.text === 'string' && reply.text.trim() ? reply.text.trim() : '...';
-  if (transcriptNote) {
+  if (transcriptNote && history === notchTranscript) {
     notchTranscript.push({ role: 'user', content: transcriptNote });
     notchTranscript.push({ role: 'assistant', content: JSON.stringify({ text }) });
   }

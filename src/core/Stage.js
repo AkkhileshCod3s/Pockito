@@ -30,7 +30,9 @@ export class Stage {
 
     this.scene = new THREE.Scene();
     const pmrem = new THREE.PMREMGenerator(renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const room = new RoomEnvironment();
+    this.scene.environment = pmrem.fromScene(room, 0.04).texture;
+    room.dispose();
     this.scene.environmentIntensity = 0.5;
     pmrem.dispose();
 
@@ -113,18 +115,17 @@ export class Stage {
     }
   }
 
-  get width() {
-    return this.container.clientWidth || window.innerWidth;
-  }
-
-  get height() {
-    return this.container.clientHeight || window.innerHeight;
-  }
-
   resize() {
+    const width = this.container.clientWidth || window.innerWidth;
+    const height = this.container.clientHeight || window.innerHeight;
     const dpr = Math.min(window.devicePixelRatio, this.maxPixelRatio);
-    this.renderer.setPixelRatio(dpr);
-    this.renderer.setSize(this.width, this.height);
+    if (this.width === width && this.height === height && this.dpr === dpr) return;
+    this.width = width;
+    this.height = height;
+    this.dpr = dpr;
+    this.renderer.setDrawingBufferSize(width, height, dpr);
+    this.renderer.domElement.style.width = width + 'px';
+    this.renderer.domElement.style.height = height + 'px';
     this.camera.aspect = this.width / this.height;
     const halfHeight = this.height / (2 * PIXELS_PER_UNIT);
     this.camera.position.set(0, 0, halfHeight / Math.tan(THREE.MathUtils.degToRad(CAMERA_FOV / 2)));
@@ -140,10 +141,16 @@ export class Stage {
     this.qFrames = 0;
     this.qStart = now;
     if (!this.autoQuality || document.visibilityState !== 'visible') return;
-    if (this.fps < 50 && this.maxPixelRatio > 1) {
-      this.maxPixelRatio = Math.max(1, this.maxPixelRatio - 0.25);
+    if (this.fps < 50 && this.dpr > 1) {
+      this.maxPixelRatio = Math.max(1, this.dpr - 0.25);
       this.resize();
     }
+  }
+
+  clear() {
+    this.renderer.clear();
+    this.qFrames = 0;
+    this.qStart = performance.now();
   }
 
   render() {

@@ -11,10 +11,10 @@ export function create(ctx) {
       </div>
       <div class="notes__editor">
         <div class="notes__editor-head">
-          <input class="notes__title" type="text" placeholder="Title" spellcheck="false">
+          <input class="notes__title" maxlength="120" type="text" placeholder="Title" spellcheck="false">
           <button class="iconbtn notes__del" title="Delete note">${ICONS.trash}</button>
         </div>
-        <textarea class="notes__body" placeholder="Write something… saved automatically." spellcheck="false"></textarea>
+        <textarea class="notes__body" maxlength="20000" placeholder="Write something… saved automatically." spellcheck="false"></textarea>
         <div class="notes__status"></div>
       </div>
     </div>`;
@@ -42,7 +42,7 @@ export function create(ctx) {
         <span class="note-item__time">${esc(timeAgo(n.updated))}</span>
       </button>`).join('');
     listEl.querySelectorAll('.note-item').forEach((btn) => {
-      btn.addEventListener('click', () => { flush(); select(Number(btn.dataset.id)); });
+      btn.addEventListener('click', () => navigate(() => select(Number(btn.dataset.id))));
     });
   }
 
@@ -54,32 +54,53 @@ export function create(ctx) {
     bodyEl.value = n?.body || '';
     statusEl.textContent = n ? `Saved ${timeAgo(n.updated)}` : '';
     dirty = false;
+    delBtn.disabled = !n;
     renderList();
   }
 
-  const save = debounce(async () => {
-    if (!dirty) return;
-    dirty = false;
-    const saved = await ctx.host.notesSave({ id: currentId, title: titleEl.value, body: bodyEl.value });
-    if (saved) {
-      currentId = saved.id;
-      const i = notes.findIndex((n) => n.id === saved.id);
-      if (i >= 0) notes[i] = saved; else notes.unshift(saved);
-      notes.sort((a, b) => b.updated - a.updated);
-      statusEl.textContent = 'Saved just now';
-      renderList();
-    }
-  }, 600);
+  let pending = null;
+  const save = debounce(flush, 600);
 
-  function flush() { save.cancel(); saveImmediate(); }
-  async function saveImmediate() {
-    if (!dirty) return;
+  async function flush() {
+    save.cancel();
+    if (pending) {
+      if (!await pending) return false;
+      return flush();
+    }
+    if (!dirty) return true;
     dirty = false;
-    const saved = await ctx.host.notesSave({ id: currentId, title: titleEl.value, body: bodyEl.value });
-    if (saved) {
-      currentId = saved.id;
-      const i = notes.findIndex((n) => n.id === saved.id);
-      if (i >= 0) notes[i] = saved; else notes.unshift(saved);
+    pending = saveCurrent();
+    try { return await pending; }
+    finally { pending = null; }
+  }
+
+  async function saveCurrent() {
+    try {
+      const saved = await ctx.host.notesSave({ id: currentId, title: titleEl.value, body: bodyEl.value });
+      if (saved) {
+        currentId = saved.id;
+        delBtn.disabled = false;
+        notes = [saved, ...notes.filter((n) => n.id !== saved.id)].slice(0, 60);
+        if (!dirty) statusEl.textContent = 'Saved just now';
+        renderList();
+        return true;
+      }
+    } catch {}
+    dirty = true;
+    statusEl.textContent = 'Could not save note';
+    ctx.toast('Could not save note');
+    return false;
+  }
+
+  async function navigate(action) {
+    if (el.inert) return;
+    el.inert = true;
+    try {
+      if (await flush()) await action();
+    } catch {
+      ctx.toast('Could not update notes');
+    } finally {
+      el.inert = false;
     }
   }
 
@@ -88,30 +109,38 @@ export function create(ctx) {
   bodyEl.addEventListener('input', markDirty);
 
   el.querySelector('.notes__new').addEventListener('click', async () => {
-    await saveImmediate();
-    const saved = await ctx.host.notesSave({ title: '', body: '' });
-    if (saved) { notes.unshift(saved); select(saved.id); titleEl.focus(); }
+    await navigate(async () => {
+      const saved = await ctx.host.notesSave({ title: '', body: '' });
+      if (!saved) { ctx.toast('Could not create note'); return; }
+      // The store evicts by creation order, while this list is sorted by edit time.
+      notes = notes.length >= 60 ? await ctx.host.notesList() : [saved, ...notes];
+      select(saved.id);
+    });
+    titleEl.focus();
   });
 
-  delBtn.addEventListener('click', async () => {
+  delBtn.addEventListener('click', () => {
     if (currentId == null) return;
-    save.cancel();
-    dirty = false;
-    ctx.host.notesDelete(currentId);
-    notes = notes.filter((n) => n.id !== currentId);
-    select(notes[0]?.id ?? null);
-    ctx.toast('Note deleted');
+    navigate(async () => {
+      if (!await ctx.host.notesDelete(currentId)) { ctx.toast('Could not delete note'); return; }
+      notes = notes.filter((n) => n.id !== currentId);
+      select(notes[0]?.id ?? null);
+      ctx.toast('Note deleted');
+    });
   });
 
+  el.inert = true;
   (async () => {
-    try { notes = (await ctx.host.notesList()) || []; } catch { notes = []; }
+    try { notes = (await ctx.host.notesList()) || []; }
+    catch { ctx.toast('Could not load notes'); return; }
     select(notes[0]?.id ?? null);
     if (!notes.length) editor.classList.add('is-open');
+    el.inert = false;
   })();
 
   return {
     el,
     onState() {},
-    destroy() { save.cancel(); saveImmediate(); },
+    destroy() { flush(); },
   };
 }

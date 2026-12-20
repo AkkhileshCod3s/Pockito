@@ -5,9 +5,9 @@ const MAX_NOTES = 60;
 export function createNotes() {
   let notes = loadStore('notes', []);
   if (!Array.isArray(notes)) notes = [];
+  notes = notes.filter((item) => Number.isSafeInteger(item?.id));
+  notes = notes.map((n) => ({ ...n, title: String(n.title ?? ''), body: String(n.body ?? '') }));
   let nextId = notes.reduce((m, n) => Math.max(m, n.id || 0), 0) + 1;
-
-  const persist = () => saveStore('notes', notes);
 
   return {
     list() {
@@ -18,21 +18,20 @@ export function createNotes() {
       const title = String(note.title ?? '').slice(0, 120);
       const body = String(note.body ?? '').slice(0, 20000);
       const now = Date.now();
-      let existing = note.id != null ? notes.find((n) => n.id === note.id) : null;
-      if (existing) {
-        existing.title = title;
-        existing.body = body;
-        existing.updated = now;
-      } else {
-        existing = { id: nextId++, title, body, created: now, updated: now };
-        notes = [existing, ...notes].slice(0, MAX_NOTES);
-      }
-      persist();
-      return existing;
+      const existing = notes.find((n) => n.id === note.id);
+      if (note.id != null && !existing) return null;
+      const saved = { ...(existing || { id: nextId++, created: now }), title, body, updated: now };
+      const next = existing ? notes.map((n) => n === existing ? saved : n)
+        : [saved, ...notes].slice(0, MAX_NOTES);
+      if (!saveStore('notes', next)) return null;
+      notes = next;
+      return saved;
     },
     remove(id) {
-      notes = notes.filter((n) => n.id !== id);
-      persist();
+      const next = notes.filter((n) => n.id !== id);
+      if (!saveStore('notes', next)) return false;
+      notes = next;
+      return true;
     },
   };
 }

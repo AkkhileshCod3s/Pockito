@@ -87,7 +87,13 @@ export function create(ctx) {
     render(list, q ? 'No matches' : 'Recent launches appear here — type to search apps, settings and files');
   }, 180);
 
-  input.addEventListener('input', run);
+  input.addEventListener('input', () => {
+    reqSeq++;
+    items = [];
+    selected = -1;
+    results.replaceChildren();
+    run();
+  });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown') { e.preventDefault(); select(Math.min(items.length - 1, selected + 1)); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); select(Math.max(0, selected - 1)); }
@@ -95,12 +101,12 @@ export function create(ctx) {
   });
 
   run();
-  setTimeout(() => input.focus(), 60);
+  const focusTimer = setTimeout(() => input.focus(), 60);
 
   return {
     el,
     onState() {},
     focusSearch() { input.focus(); input.select(); },
-    destroy() { run.cancel(); reqSeq++; },
+    destroy() { clearTimeout(focusTimer); run.cancel(); reqSeq++; },
   };
 }

@@ -1,9 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import wolfGlb from '../../assets/models/minecraft_wolf_baby.glb?inline';
 
 export const WOLF_HEIGHT = 1.05;
-export const HOVER = 0;
 /** Where the head meets the body, in the GLB's GLTF_SceneRootNode space. Nudge these if the head turns around the wrong spot. */
 const NECK_POS = [0, 1.0, 2.9];
 /** Time in the GLB's clip where all four legs are straight down (the standing frame). */
@@ -42,7 +40,9 @@ export function buildWolfRig() {
     duration: 1,
   };
 
-  parts.ready = new GLTFLoader().loadAsync(wolfGlb).then((gltf) => {
+  parts.ready = import('../../assets/models/minecraft_wolf_baby.glb?inline')
+    .then((asset) => new GLTFLoader().loadAsync(asset.default))
+    .then((gltf) => {
     // Model dimensions at neutral standing pose (t = 0.25):
     // Height from feet bottom (-2.191) to ears top (0.646) = 2.837 units.
     // Z center is at +0.691 units.

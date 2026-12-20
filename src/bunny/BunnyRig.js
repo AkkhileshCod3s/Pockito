@@ -1,9 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import bunnyGlb from '../../assets/models/white_bunny.glb?inline';
 
 export const BUNNY_HEIGHT = 0.95;
-export const HOVER = 0;
 
 // The model is about 0.62 units tall (feet to ear tips) and faces +Z, which is already "toward the camera".
 const MODEL_HEIGHT = 0.62;
@@ -85,7 +83,9 @@ export function buildBunnyRig() {
     unit,
   };
 
-  parts.ready = new GLTFLoader().loadAsync(bunnyGlb).then((gltf) => {
+  parts.ready = import('../../assets/models/white_bunny.glb?inline')
+    .then((asset) => new GLTFLoader().loadAsync(asset.default))
+    .then((gltf) => {
     const model = new THREE.Group();
     model.name = 'model';
     model.scale.setScalar(unit);
@@ -113,6 +113,7 @@ export function buildBunnyRig() {
     });
     for (const n of [...parts.haunches, ...parts.feet]) if (n) parts.base.set(n, n.position.clone());
 
+    // Eyelids over the painted eyes (children of the Head node, so they move with the head).
     const headNode = gltf.scene.getObjectByName('Head');
     if (headNode) {
       for (const x of [EYE_LEFT_X, EYE_RIGHT_X]) {

@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import fishGlb from '../../assets/models/fish_swimming.glb?inline';
 import { BlueFishFace } from './BlueFishFace.js';
 
 export const BLUEFISH_HEIGHT = 1.25;
@@ -38,7 +37,9 @@ export function buildBlueFishRig() {
     dorsal: null,
   };
 
-  parts.ready = new GLTFLoader().loadAsync(fishGlb).then((gltf) => {
+  parts.ready = import('../../assets/models/fish_swimming.glb?inline')
+    .then((asset) => new GLTFLoader().loadAsync(asset.default))
+    .then((gltf) => {
     // Fish model has length along X (-8 to +5), height along Y (0 to 8), width along Z (-2.6 to 2.6).
     // Rotating around Y by -PI/2 aligns +X with world +Z (facing camera).
     const unit = BODY_HEIGHT / 8.0;

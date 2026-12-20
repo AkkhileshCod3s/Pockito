@@ -1,6 +1,7 @@
 import './style.css';
 import logoUrl from '../../build/icon-256.png?inline';
-import { renderMarkdown, bindMarkdownInteractions } from '../ui/markdown.js';
+import { syncMessages } from '../ui/chatMessages.js';
+import { bindMarkdownInteractions } from '../ui/markdown.js';
 
 const host = window.notchChatHost;
 const root = document.getElementById('notch-chat-root');
@@ -66,6 +67,7 @@ let appState = { ai: { hasKey: false, enabled: false }, accent: null };
 let messages = [];
 let currentAttachment = null;
 let busy = false;
+let conversation = 0;
 
 const thinkingEl = document.createElement('div');
 thinkingEl.className = 'msg msg--assistant msg--thinking hidden';
@@ -91,7 +93,6 @@ function updateSendState() {
 
 function renderMessages() {
   const nearBottom = els.msgList.scrollHeight - els.msgList.scrollTop - els.msgList.clientHeight < 60;
-  els.msgList.textContent = '';
 
   const aiReady = !!(appState.ai?.hasKey && appState.ai?.enabled);
   if (!aiReady) {
@@ -103,7 +104,7 @@ function renderMessages() {
       <button type="button" class="setup-btn" id="openSetupBtn">${appState.ai?.hasKey ? 'Open AI Setup' : 'Add API Key…'}</button>
     `;
     card.querySelector('#openSetupBtn').addEventListener('click', () => host.openSetup());
-    els.msgList.appendChild(card);
+    els.msgList.replaceChildren(card);
     updateSendState();
     return;
   }
@@ -115,24 +116,11 @@ function renderMessages() {
       <div class="empty-card__title">Pockito Notch Chat</div>
       <div class="empty-card__desc">Ask a question, paste code, or attach an image or text file.</div>
     `;
-    els.msgList.appendChild(empty);
+    els.msgList.replaceChildren(empty, thinkingEl);
   } else {
-    for (const m of messages) {
-      const wrap = document.createElement('div');
-      wrap.className = `msg msg--${m.role}${m.isError ? ' msg--error' : ''}`;
-      const bubble = document.createElement('div');
-      bubble.className = 'msg__bubble';
-      if (m.role === 'assistant' && !m.isError) {
-        bubble.innerHTML = renderMarkdown(m.text);
-      } else {
-        bubble.textContent = m.text;
-      }
-      wrap.appendChild(bubble);
-      els.msgList.appendChild(wrap);
-    }
+    syncMessages(els.msgList, messages, 'msg', thinkingEl);
   }
 
-  els.msgList.appendChild(thinkingEl);
   if (nearBottom) {
     els.msgList.scrollTop = els.msgList.scrollHeight;
   }
@@ -140,6 +128,7 @@ function renderMessages() {
 }
 
 function showAttachment(att) {
+  if (att && currentAttachment && currentAttachment.id !== att.id) host.deleteAttachment(currentAttachment.id);
   currentAttachment = att;
   if (!att) {
     els.attachRow.classList.add('hidden');
@@ -171,6 +160,7 @@ async function sendCurrent() {
   const att = currentAttachment;
   if (!text && !att) return;
 
+  const turn = conversation;
   const userDisplay = att ? `${text ? text + ' ' : ''}[${att.name}]` : text;
   messages.push({ role: 'user', text: userDisplay });
   if (messages.length > 30) messages.shift();
@@ -185,22 +175,32 @@ async function sendCurrent() {
 
   try {
     const reply = await host.send({ text, attachmentId: att?.id });
+    if (turn !== conversation) {
+      if (att) host.deleteAttachment(att.id);
+      return;
+    }
     busy = false;
     thinkingEl.classList.add('hidden');
 
     if (reply?.error) {
       messages.push({ role: 'assistant', text: reply.error, isError: true });
-      els.input.value = text;
-      if (att) showAttachment(att);
+      if (!els.input.value) els.input.value = text;
+      if (att && !currentAttachment) showAttachment(att);
+      else if (att) host.deleteAttachment(att.id);
     } else {
       messages.push({ role: 'assistant', text: reply?.text || '...' });
     }
   } catch (err) {
+    if (turn !== conversation) {
+      if (att) host.deleteAttachment(att.id);
+      return;
+    }
     busy = false;
     thinkingEl.classList.add('hidden');
     messages.push({ role: 'assistant', text: err?.message || 'Something went wrong.', isError: true });
-    els.input.value = text;
-    if (att) showAttachment(att);
+    if (!els.input.value) els.input.value = text;
+    if (att && !currentAttachment) showAttachment(att);
+    else if (att) host.deleteAttachment(att.id);
   }
   renderMessages();
   els.msgList.scrollTop = els.msgList.scrollHeight;
@@ -217,6 +217,9 @@ document.addEventListener('keydown', (e) => {
 });
 
 els.clearBtn.addEventListener('click', () => {
+  conversation++;
+  busy = false;
+  thinkingEl.classList.add('hidden');
   messages = [];
   host.clearHistory();
   renderMessages();
@@ -225,7 +228,9 @@ els.clearBtn.addEventListener('click', () => {
 
 els.attachBtn.addEventListener('click', async () => {
   if (busy) return;
-  const res = await host.pickFile();
+  let res;
+  try { res = await host.pickFile(); }
+  catch { res = { error: 'Could not open file.' }; }
   if (res && res.id) {
     showAttachment(res);
     els.input.focus();
@@ -255,9 +260,10 @@ els.sendBtn.addEventListener('click', sendCurrent);
 
 function applyState(next) {
   if (!next) return;
+  const changed = appState.ai?.enabled !== next.ai?.enabled || appState.ai?.hasKey !== next.ai?.hasKey;
   appState = next;
   applyAccent(next.accent);
-  renderMessages();
+  if (changed || !els.msgList.childElementCount) renderMessages();
 }
 
 host.onState(applyState);

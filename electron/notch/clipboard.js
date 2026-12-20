@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { nativeImage } from 'electron';
@@ -21,9 +22,14 @@ export function createClipboardHistory(clipboard, bridge, onChange) {
   let lastImageSig = '';
   let lastFileSig = '';
 
+  const imageSignature = (image) => {
+    const { width, height } = image.getSize();
+    return width + 'x' + height + ':' + createHash('sha256').update(image.toBitmap()).digest('hex');
+  };
+
   const pins = loadStore('clip-pins', []);
   if (Array.isArray(pins)) {
-    for (const p of pins.slice(0, 12)) {
+    for (const p of pins.slice(0, MAX_ITEMS)) {
       if (p && (p.text || p.dataUrl || p.paths)) items.push({ ...p, id: nextId++, pinned: true });
     }
   }
@@ -42,7 +48,12 @@ export function createClipboardHistory(clipboard, bridge, onChange) {
   };
 
   const push = (item) => {
-    items = [{ ...item, id: nextId++, time: Date.now(), pinned: false }, ...items].slice(0, MAX_ITEMS);
+    if (items.length >= MAX_ITEMS) {
+      const oldest = items.findLastIndex((entry) => !entry.pinned);
+      if (oldest < 0) return;
+      items.splice(oldest, 1);
+    }
+    items.unshift({ ...item, id: nextId++, time: Date.now(), pinned: false });
     trimImages();
     emit(true);
   };
@@ -74,6 +85,7 @@ export function createClipboardHistory(clipboard, bridge, onChange) {
             lastText = '';
             if (bridge?.ready && !bridge.stopped) {
               bridge.request('clipboard:files', {}, 8000, 0).then((res) => {
+                if (!timer) return;
                 const paths = res.ok && Array.isArray(res.data?.paths) && res.data.paths.length
                   ? res.data.paths.slice(0, 12)
                   : [first];
@@ -93,8 +105,7 @@ export function createClipboardHistory(clipboard, bridge, onChange) {
       const img = clipboard.readImage();
       if (!img.isEmpty()) {
         const size = img.getSize();
-        const bmp = img.toBitmap();
-        const sig = `${size.width}x${size.height}:${bmp.length}:${bmp[0] || 0}:${bmp[Math.floor(bmp.length / 2)] || 0}:${bmp[bmp.length - 1] || 0}`;
+        const sig = imageSignature(img);
         if (sig !== lastImageSig) {
           lastImageSig = sig;
           lastText = '';
@@ -133,14 +144,17 @@ export function createClipboardHistory(clipboard, bridge, onChange) {
       if (!item) return false;
       try {
         if (item.kind === 'image') {
-          clipboard.writeImage(nativeImage.createFromDataURL(item.dataUrl));
-          lastImageSig = '';
+          const image = nativeImage.createFromDataURL(item.dataUrl);
+          clipboard.writeImage(image);
+          lastImageSig = imageSignature(image);
+          lastText = lastFileSig = '';
         } else if (item.kind === 'files') {
           clipboard.writeText(item.paths.join('\n'));
           lastText = item.paths.join('\n');
         } else {
           clipboard.writeText(item.text);
           lastText = item.text;
+          lastImageSig = lastFileSig = '';
         }
       } catch { return false; }
       items = [item, ...items.filter((i) => i !== item)];

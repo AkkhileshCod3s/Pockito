@@ -1,12 +1,23 @@
-import si from 'systeminformation';
+import { networkInterfaces } from 'node:os';
+import { createRequire } from 'node:module';
 import { execFile } from 'node:child_process';
 
 // Live system stats for the Task Manager tab. Polls only while the tab is
 // open; systeminformation is pure JS (WMI/PowerShell under the hood on
 // Windows) so no native module ships with the installer.
+const require = createRequire(import.meta.url);
 const POLL_MS = 3000;
 
+async function networkSample(si) {
+  // In restricted sessions the library can throw on nextTick, outside its promise.
+  try {
+    networkInterfaces();
+    return await si.networkStats('*');
+  } catch { return null; }
+}
+
 export function createSysmon(send) {
+  let si;
   let timer = null;
   let busy = false;
   let tick = 0;
@@ -24,7 +35,7 @@ export function createSysmon(send) {
         si.currentLoad().catch(() => null),
         si.mem().catch(() => null),
         si.processes().catch(() => null),
-        si.networkStats('*').catch(() => null),
+        networkSample(si),
         si.disksIO().catch(() => null),
       ]);
       if (tick % 3 === 1 || gpu === null) {
@@ -41,7 +52,7 @@ export function createSysmon(send) {
       const netArr = Array.isArray(net) ? net : net ? [net] : [];
       const rx = netArr.reduce((s, n) => s + (n.rx_sec || 0), 0);
       const tx = netArr.reduce((s, n) => s + (n.tx_sec || 0), 0);
-      lastNet = { rx, tx };
+      lastNet = net == null ? null : { rx, tx };
       lastDisk = disk && disk.rIO_sec != null
         ? { read: disk.rIO_sec, write: disk.wIO_sec }
         : lastDisk;
@@ -83,6 +94,15 @@ export function createSysmon(send) {
   return {
     start() {
       if (timer) return;
+      // Load the monitor only when its tab opens, so an incomplete install
+      // cannot prevent the rest of Pockito from starting.
+      try {
+        si ??= require('systeminformation');
+      } catch (err) {
+        console.warn('[Task Manager] Could not load systeminformation:', err.code);
+        send({ error: 'Task Manager unavailable. Reinstall Pockito or run npm ci in the project folder and restart.' });
+        return;
+      }
       sample();
       timer = setInterval(sample, POLL_MS);
     },

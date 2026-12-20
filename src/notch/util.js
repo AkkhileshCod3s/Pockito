@@ -63,3 +63,19 @@ export function paintRange(input) {
   const pct = max > min ? ((val - min) / (max - min)) * 100 : 0;
   input.style.setProperty('--fill', `${Math.max(0, Math.min(100, pct))}%`);
 }
+
+/** Keep the tab mounted and preserve its inputs while the panel is collapsed. */
+export function tabPoll(refresh, period) {
+  let timer = setInterval(refresh, period);
+  function setVisible(visible) {
+    if (visible === (timer !== null)) return;
+    if (visible) {
+      timer = setInterval(refresh, period);
+      refresh();
+    } else {
+      clearInterval(timer);
+      timer = null;
+    }
+  }
+  return { setVisible, destroy: () => setVisible(false) };
+}

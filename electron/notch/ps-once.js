@@ -32,7 +32,7 @@ export function runPs(script, timeoutMs = 20000) {
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { err += d; });
     child.on('error', (e) => finish({ ok: false, error: e.message }));
-    child.on('exit', () => {
+    child.on('close', () => {
       const text = out.trim();
       if (!text) {
         finish({ ok: false, error: (err || 'No output').trim().slice(0, 300) });

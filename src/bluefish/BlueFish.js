@@ -33,7 +33,7 @@ export class BlueFish {
     this.pose = null;
   }
 
-  triggerPetReaction(count = 1) {
+  triggerPetReaction() {
     this.flipTimer = 1.0;
   }
 

@@ -1,5 +1,5 @@
 import { ICONS } from '../icons.js';
-import { esc, h } from '../util.js';
+import { tabPoll, esc, h } from '../util.js';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DAYS = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
@@ -44,7 +44,8 @@ export function create(ctx) {
     for (let i = 0; i < startOffset; i++) html += '<div class="cal__cell cal__cell--blank"></div>';
     for (let d = 1; d <= daysInMonth; d++) {
       const dayStart = new Date(viewY, viewM, d).getTime();
-      const hasRem = reminders.some((r) => r.at >= dayStart && r.at < dayStart + 86400000);
+      const dayEnd = new Date(viewY, viewM, d + 1).getTime();
+      const hasRem = reminders.some((r) => !r.done && r.at >= dayStart && r.at < dayEnd);
       const isToday = isCurrentMonth && d === today.getDate();
       html += `<div class="cal__cell${isToday ? ' is-today' : ''}">${d}${hasRem ? '<span class="cal__dot"></span>' : ''}</div>`;
     }
@@ -107,11 +108,10 @@ export function create(ctx) {
 
   renderCal();
   refresh();
-  const poll = setInterval(refresh, 30000);
 
   return {
     el,
     onState() {},
-    destroy() { clearInterval(poll); },
+    ...tabPoll(refresh, 30000),
   };
 }

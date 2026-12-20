@@ -1,6 +1,7 @@
 import './style.css';
 import { ICONS } from './icons.js';
 import { esc, fmtTime } from './util.js';
+import { accentTokens } from './colors.js';
 import { create as createMusic } from './tabs/music.js';
 import { create as createSearch } from './tabs/search.js';
 import { create as createCalendar } from './tabs/calendar.js';
@@ -136,23 +137,13 @@ const timer = (() => {
 })();
 
 /* ---------- panel accent color ---------- */
+let appliedAccent;
 function applyAccent(hex) {
-  if (typeof hex !== 'string') return;
-  const m = hex.trim().match(/^#?([0-9a-fA-F]{6})$/);
-  if (!m) return;
-  const clean = `#${m[1].toLowerCase()}`;
-  const r = parseInt(m[1].slice(0, 2), 16);
-  const g = parseInt(m[1].slice(2, 4), 16);
-  const b = parseInt(m[1].slice(4, 6), 16);
-  const dr = Math.max(0, Math.round(r * 0.78));
-  const dg = Math.max(0, Math.round(g * 0.78));
-  const db = Math.max(0, Math.round(b * 0.78));
-  // Scope to #panel so only control buttons/tiles inside the notch panel recolor —
-  // never the collapsed pill, base glass background, or separate chat panel.
-  panel.style.setProperty('--blue', clean);
-  panel.style.setProperty('--blue-deep', `rgb(${dr}, ${dg}, ${db})`);
-  panel.style.setProperty('--accent-rgb', `${r}, ${g}, ${b}`);
-  panel.style.setProperty('--accent-deep-rgb', `${dr}, ${dg}, ${db}`);
+  if (hex === appliedAccent) return;
+  const tokens = accentTokens(hex);
+  if (!tokens) return;
+  appliedAccent = hex;
+  for (const [name, value] of Object.entries(tokens)) panel.style.setProperty(name, value);
 }
 
 /* ---------- context for tabs ---------- */
@@ -169,7 +160,6 @@ const ctx = {
 /* ---------- tab switching ---------- */
 let activeTab = null;
 let activeId = null;
-let swapSeq = 0;
 
 function openTab(id) {
   const def = TABS.find((t) => t.id === id);
@@ -177,8 +167,6 @@ function openTab(id) {
     if (id === activeId && activeTab?.focusSearch) activeTab.focusSearch();
     return;
   }
-  const seq = ++swapSeq;
-  tabsEl.querySelectorAll('.tabbtn').forEach((b) => b.classList.toggle('is-active', b.dataset.tab === id));
   const prev = activeTab;
   const prevEl = prev?.el;
   let next;
@@ -187,19 +175,19 @@ function openTab(id) {
     toast('That view failed to load');
     return;
   }
+  tabsEl.querySelectorAll('.tabbtn').forEach((b) => b.classList.toggle('is-active', b.dataset.tab === id));
   activeTab = next;
   activeId = id;
   next.el.classList.add('view-enter');
   bodyEl.appendChild(next.el);
+  bodyEl.scrollTop = 0;
   setTimeout(() => next.el.classList.remove('view-enter'), 30);
   if (prevEl) {
+    prevEl.inert = true;
     prevEl.classList.add('view-exit');
-    setTimeout(() => {
-      if (seq === swapSeq || prevEl.isConnected) {
-        prevEl.remove();
-        try { prev.destroy(); } catch {}
-      }
-    }, 160);
+    // Stop polling and flush edits before the next tab can reopen the same service.
+    try { prev.destroy(); } catch {}
+    setTimeout(() => prevEl.remove(), 160);
   }
 }
 
@@ -244,6 +232,7 @@ function expand(pin) {
       panel.classList.add('is-open');
     }
     if (!activeId) openTab('music');
+    else activeTab?.setVisible?.(true);
   } else if (pin) {
     host.setExpanded(true, true);
   }
@@ -256,6 +245,7 @@ function collapse() {
   collapseHideTimer = null;
   if (!expanded) return;
   expanded = false;
+  activeTab?.setVisible?.(false);
   pinned = false;
   panel.classList.remove('is-open');
   pill.classList.remove('is-hidden');
@@ -466,9 +456,10 @@ function renderPillStatus() {
 host.onBanner?.((item) => queueBanner(item));
 
 host.onUpdate((patch) => {
+  if (patch.media?.keepThumb) patch = { ...patch, media: { ...patch.media, thumb: state.media?.thumb } };
   Object.assign(state, patch);
   if ('accent' in patch) applyAccent(patch.accent);
-  renderPillStatus();
+  if ('badge' in patch) renderPillStatus();
   if (activeTab) {
     try { activeTab.onState(patch); } catch (err) { console.error('[Notch] tab state error', err); }
   }

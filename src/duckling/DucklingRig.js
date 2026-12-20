@@ -1,9 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import ducklingGlb from '../../assets/models/baby_duckling.glb?inline';
 
 export const DUCKLING_HEIGHT = 0.7;
-export const HOVER = 0;
 
 // The model is about 0.33 units tall and faces +Z, which is already "toward the camera".
 const MODEL_HEIGHT = 0.33;
@@ -38,7 +36,9 @@ export function buildDucklingRig() {
     unit,
   };
 
-  parts.ready = new GLTFLoader().loadAsync(ducklingGlb).then((gltf) => {
+  parts.ready = import('../../assets/models/baby_duckling.glb?inline')
+    .then((asset) => new GLTFLoader().loadAsync(asset.default))
+    .then((gltf) => {
     const model = new THREE.Group();
     model.name = 'model';
     model.scale.setScalar(unit);

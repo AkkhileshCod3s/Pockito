@@ -84,7 +84,7 @@ async function snipArea() {
       snipWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       snipWin.once('ready-to-show', () => { snipWin.show(); snipWin.focus(); });
       snipWin.on('closed', () => { snipWin = null; finish(null); });
-      snipWin.loadFile(path.join(__dirname, 'snip-overlay.html'));
+      snipWin.loadFile(path.join(__dirname, 'snip-overlay.html')).catch(() => finish(null));
     });
 
     if (snipWin && !snipWin.isDestroyed()) snipWin.destroy();
@@ -133,22 +133,32 @@ function stripDocxXml(xml) {
     .trim();
 }
 
+// Preserve existing documents, including files from earlier conversions.
+function outputPath(base, ext) {
+  let dest = base + '.' + ext;
+  for (let i = 1; fs.existsSync(dest); i++) dest = base + ' (' + i + ').' + ext;
+  return dest;
+}
+
 async function convert(src, target) {
   if (typeof src !== 'string' || !fs.existsSync(src)) return { ok: false, error: 'Source file not found' };
   const ext = path.extname(src).toLowerCase().replace('.', '');
   const base = src.slice(0, src.length - path.extname(src).length);
   try {
-    if (IMAGE_FORMATS[ext] && IMAGE_FORMATS[target]) {
+    if (typeof target === 'string' && Object.hasOwn(IMAGE_FORMATS, ext) && Object.hasOwn(IMAGE_FORMATS, target)) {
       if (ext === target || (ext === 'jpeg' && target === 'jpg') || (ext === 'jpg' && target === 'jpeg')) {
         return { ok: false, error: 'Source is already in that format' };
       }
-      const dest = `${base}-converted.${target}`;
+      const dest = outputPath(base + '-converted', target);
       const script = `
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $img = [System.Drawing.Image]::FromFile(${psQuote(src)})
-$img.Save(${psQuote(dest)}, [System.Drawing.Imaging.ImageFormat]::${IMAGE_FORMATS[target]})
-$img.Dispose()
+try {
+  $out = [System.IO.File]::Open(${psQuote(dest)}, [System.IO.FileMode]::CreateNew)
+  try { $img.Save($out, [System.Drawing.Imaging.ImageFormat]::${IMAGE_FORMATS[target]}) }
+  finally { $out.Dispose() }
+} finally { $img.Dispose() }
 ConvertTo-Json -Compress -InputObject @{ done = $true }
 `;
       const res = await runPs(script, 30000);
@@ -171,16 +181,18 @@ ConvertTo-Json -Compress -Depth 3 -InputObject @{ xml = $xml }
       const res = await runPs(script, 20000);
       if (!res.ok) return res;
       const text = stripDocxXml(String(res.data?.xml || ''));
-      const dest = `${base}.txt`;
-      fs.writeFileSync(dest, text, 'utf8');
+      const dest = outputPath(base, 'txt');
+      await fs.promises.writeFile(dest, text, { encoding: 'utf8', flag: 'wx' });
       return { ok: true, data: { path: dest } };
     }
     if ((ext === 'md' || ext === 'txt') && target === 'html') {
-      const raw = fs.readFileSync(src, 'utf8').slice(0, 500000);
+      if ((await fs.promises.stat(src)).size > 2000000) return { ok: false, error: 'Document too large to convert' };
+      const raw = await fs.promises.readFile(src, 'utf8');
+      if (raw.length > 500000) return { ok: false, error: 'Document too large to convert' };
       const body = ext === 'md' ? marked.parse(raw) : `<pre>${raw.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}</pre>`;
-      const html = `<!doctype html><html><head><meta charset="utf-8"><title>${path.basename(base)}</title><style>body{font:16px/1.6 Georgia,serif;max-width:720px;margin:40px auto;padding:0 20px;color:#1a1a1a}pre{white-space:pre-wrap;font:14px/1.5 Consolas,monospace}img{max-width:100%}</style></head><body>${body}</body></html>`;
-      const dest = `${base}.html`;
-      fs.writeFileSync(dest, html, 'utf8');
+      const html = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"><title>${path.basename(base).replace(/&/g, '&amp;').replace(/</g, '&lt;')}</title><style>body{font:16px/1.6 Georgia,serif;max-width:720px;margin:40px auto;padding:0 20px;color:#1a1a1a}pre{white-space:pre-wrap;font:14px/1.5 Consolas,monospace}img{max-width:100%}</style></head><body>${body}</body></html>`;
+      const dest = outputPath(base, 'html');
+      await fs.promises.writeFile(dest, html, { encoding: 'utf8', flag: 'wx' });
       return { ok: true, data: { path: dest } };
     }
     return { ok: false, error: `Conversion ${ext} → ${target} is not supported` };

@@ -37,7 +37,7 @@ function sparkline(canvas, values, color, maxOverride) {
 
 export function create(ctx) {
   const el = h('div', 'view view--taskmgr');
-  const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent-rgb').trim() || '77, 163, 255';
+  const accent = getComputedStyle(document.getElementById('panel') || document.documentElement).getPropertyValue('--accent-rgb').trim() || '77, 163, 255';
   const COLORS = {
     cpu: `rgb(${accent})`,
     ram: 'rgb(38, 198, 218)',
@@ -128,15 +128,27 @@ export function create(ctx) {
   }
 
   const unsub = ctx.host.onSysmon((d) => {
+    if (d?.error) {
+      el.querySelector('.tm-apps').textContent = d.error;
+      return;
+    }
     latest = d;
     renderStats(d);
     renderApps();
   });
+  let visible = true;
   ctx.host.sysmonStart();
+  function setVisible(next) {
+    if (next === visible) return;
+    visible = next;
+    if (visible) ctx.host.sysmonStart();
+    else ctx.host.sysmonStop();
+  }
 
   return {
     el,
     onState() {},
-    destroy() { unsub(); ctx.host.sysmonStop(); },
+    setVisible,
+    destroy() { unsub(); setVisible(false); },
   };
 }

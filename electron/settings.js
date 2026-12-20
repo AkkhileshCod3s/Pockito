@@ -66,13 +66,19 @@ export function loadSettings() {
     } catch {}
   }
 
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) stored = {};
   // Migrate legacy mob names
   if (stored.mob === 'bee') stored.mob = 'bluefish';
   else if (stored.mob === 'axolotl') stored.mob = 'wolf';
 
   const settings = { ...DEFAULTS };
   for (const key of Object.keys(DEFAULTS)) if (key in stored) settings[key] = stored[key];
-  if (!MOBS[settings.mob]) settings.mob = DEFAULTS.mob;
+  for (const [key, value] of Object.entries(DEFAULTS)) {
+    if (typeof value === 'boolean' && typeof settings[key] !== 'boolean') settings[key] = value;
+  }
+  if (!Number.isFinite(settings.walkSpeed) || settings.walkSpeed <= 0) settings.walkSpeed = DEFAULTS.walkSpeed;
+  if (!Number.isFinite(settings.idleSleepMin) || settings.idleSleepMin < 0) settings.idleSleepMin = DEFAULTS.idleSleepMin;
+  if (typeof settings.mob !== 'string' || !Object.hasOwn(MOBS, settings.mob)) settings.mob = DEFAULTS.mob;
   // Pet names: keep only known pets with a valid, cleaned name.
   const names = {};
   if (settings.petNames && typeof settings.petNames === 'object') {
@@ -83,12 +89,16 @@ export function loadSettings() {
   }
   settings.petNames = names;
   // Move users who saved an old size preset onto the matching new one.
-  if (OLD_SIZES[settings.petSize]) settings.petSize = SIZES[OLD_SIZES[settings.petSize]];
+  if (typeof settings.petSize === 'string' && /^\d+$/.test(settings.petSize)) settings.petSize = Number(settings.petSize);
+  if (!Number.isFinite(settings.petSize) || settings.petSize <= 0 || settings.petSize > 10000) settings.petSize = DEFAULTS.petSize;
+  if (Object.hasOwn(OLD_SIZES, settings.petSize)) settings.petSize = SIZES[OLD_SIZES[settings.petSize]];
   settings.notchAccent = cleanHexColor(settings.notchAccent) || DEFAULT_NOTCH_ACCENT;
   return settings;
 }
 
 export function saveSettings(settings) {
   fs.mkdirSync(path.dirname(file()), { recursive: true });
-  fs.writeFileSync(file(), JSON.stringify(settings, null, 2));
+  const tmp = file() + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(settings, null, 2));
+  fs.renameSync(tmp, file());
 }

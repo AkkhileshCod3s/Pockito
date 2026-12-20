@@ -28,6 +28,7 @@ export function createScreenTime(bridge) {
   let fgTimer = null;
   let bgTimer = null;
   let saveTimer = null;
+  let initialForeground, initialBackground;
   let foregroundName = '';
   let dirty = false;
 
@@ -82,13 +83,16 @@ export function createScreenTime(bridge) {
 
   return {
     start() {
+      if (fgTimer) return;
       fgTimer = setInterval(pollForeground, FG_POLL_MS);
       bgTimer = setInterval(pollBackground, BG_POLL_MS);
       saveTimer = setInterval(persist, SAVE_MS);
-      setTimeout(pollForeground, 1500);
-      setTimeout(pollBackground, 6000);
+      initialForeground = setTimeout(pollForeground, 1500);
+      initialBackground = setTimeout(pollBackground, 6000);
     },
     stop() {
+      clearTimeout(initialForeground);
+      clearTimeout(initialBackground);
       for (const t of [fgTimer, bgTimer, saveTimer]) if (t) clearInterval(t);
       fgTimer = bgTimer = saveTimer = null;
       persist();

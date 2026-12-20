@@ -1475,8 +1475,8 @@ function Handle($req) {
     'wifi:disconnect'   { return WifiDisconnect }
     'bt:state'          { return BluetoothState }
     'bt:list'           { return BluetoothList ([bool]$req.scan) }
-    'bt:connect'        { return BluetoothConnect "$($req.id)" "$($req.address)" ([bool]$req.paired) }
-    'bt:disconnect'     { return BluetoothDisconnect "$($req.id)" "$($req.address)" }
+    'bt:connect'        { return BluetoothConnect "$($req.deviceId)" "$($req.address)" ([bool]$req.paired) }
+    'bt:disconnect'     { return BluetoothDisconnect "$($req.deviceId)" "$($req.address)" }
     'disks:get'         { return DisksState }
     'brightness:get'    { return BrightnessState }
     'brightness:set'    { return SetBrightness ([int]$req.value) }

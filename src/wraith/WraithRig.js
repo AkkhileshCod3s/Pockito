@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import wraithGlb from '../../assets/models/wraith_glowing_eyes.glb?inline';
 
 export const WRAITH_HEIGHT = 1.3;
 export const HOVER = 0.5;
@@ -31,7 +30,9 @@ export function buildWraithRig() {
     base: new Map(), // mesh -> resting scale/opacity, so eye closing never accumulates
   };
 
-  parts.ready = new GLTFLoader().loadAsync(wraithGlb).then((gltf) => {
+  parts.ready = import('../../assets/models/wraith_glowing_eyes.glb?inline')
+    .then((asset) => new GLTFLoader().loadAsync(asset.default))
+    .then((gltf) => {
     gltf.scene.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(gltf.scene);
     const size = box.getSize(new THREE.Vector3());

@@ -53,8 +53,8 @@ export class BlueFishFace {
     this.meshMouth.rotation.y = Math.PI / 2;
     bodyPivot.add(this.meshMouth);
 
-    this.key = '';
-    this.#draw({});
+    this.#drawEyes({});
+    this.#drawMouth(0);
   }
 
   apply(face) {
@@ -62,7 +62,7 @@ export class BlueFishFace {
     const c = face.current;
     const blink = face.blinkFactor;
     const state = {
-      open: c.eyeOpen[0] * blink,
+      closed: c.eyeOpen[0] * blink < 0.25,
       heart: c.heart > 0.4,
       happy: c.happy > 0.4 || c.squeeze > 0.4,
       wide: c.wide > 0.3 || face.expression === 'surprised',
@@ -70,18 +70,23 @@ export class BlueFishFace {
       tears: c.tears > 0.4,
       sweat: c.sweat > 0.4,
       dizzy: c.dizzy > 0.4,
-      mouthOpen: c.mouthOpen,
-      mouthCurve: c.mouthCurve,
       lookX: Math.round(face.look.x * 4) / 4,
       lookY: Math.round(face.look.y * 4) / 4,
     };
-    const key = JSON.stringify(state);
-    if (key === this.key) return;
-    this.key = key;
-    this.#draw(state);
+    // Blend values change every frame, but the eye art uses discrete poses.
+    const prev = this.lastEyes;
+    if (!prev || prev.closed !== state.closed || prev.heart !== state.heart ||
+        prev.happy !== state.happy || prev.wide !== state.wide || prev.blush !== state.blush ||
+        prev.tears !== state.tears || prev.sweat !== state.sweat || prev.dizzy !== state.dizzy ||
+        prev.lookX !== state.lookX || prev.lookY !== state.lookY) {
+      this.#drawEyes(state);
+      this.lastEyes = state;
+    }
+    const opening = c.mouthOpen > 0.35 || state.wide ? Math.min(1.5, c.mouthOpen || 1) : 0;
+    if (opening !== this.lastOpening) this.#drawMouth(opening);
   }
 
-  #draw(s) {
+  #drawEyes(s) {
     const ctx = this.ctx;
     ctx.clearRect(0, 0, 128, 128);
 
@@ -126,7 +131,7 @@ export class BlueFishFace {
       ctx.beginPath();
       ctx.arc(cx, cy + 10, 18, Math.PI * 1.15, Math.PI * 1.85);
       ctx.stroke();
-    } else if (s.open !== undefined && s.open < 0.25) {
+    } else if (s.closed) {
       // Closed / blink
       ctx.strokeStyle = '#1e2440';
       ctx.lineWidth = 5;
@@ -178,14 +183,16 @@ export class BlueFishFace {
     }
 
     this.tex.needsUpdate = true;
+  }
 
-    // Draw tiny mouth on front plane
+  #drawMouth(opening) {
+    this.lastOpening = opening;
     const mctx = this.mouthCtx;
     mctx.clearRect(0, 0, 64, 64);
-    if (s.mouthOpen > 0.35 || s.wide) {
+    if (opening) {
       mctx.fillStyle = '#221526';
       mctx.beginPath();
-      mctx.ellipse(32, 32, 7, 9 * Math.min(1.5, s.mouthOpen || 1), 0, 0, Math.PI * 2);
+      mctx.ellipse(32, 32, 7, 9 * opening, 0, 0, Math.PI * 2);
       mctx.fill();
     } else {
       mctx.strokeStyle = '#221526';

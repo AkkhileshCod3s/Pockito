@@ -1,5 +1,5 @@
 import { ICONS } from '../icons.js';
-import { esc, h } from '../util.js';
+import { h } from '../util.js';
 
 const IMAGE_TARGETS = ['png', 'jpg', 'bmp', 'gif', 'tiff'];
 

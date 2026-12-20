@@ -28,6 +28,15 @@ export function nextMob(name) {
 
 /** Frees the GPU resources of a mob that has been removed from the scene. */
 export function disposeMob(mob) {
+  // A fast second switch can remove a rig before its asynchronous load completes.
+  if (mob.parts?.ready && !mob.parts.loaded) {
+    mob.parts.ready.then(() => releaseResources(mob), (err) => console.warn('Pet load failed:', err.message));
+    return;
+  }
+  releaseResources(mob);
+}
+
+function releaseResources(mob) {
   mob.parts?.mixer?.stopAllAction?.();
   mob.root.traverse((o) => {
     if (!o.isMesh) return;

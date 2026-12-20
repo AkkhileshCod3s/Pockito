@@ -24,6 +24,7 @@ export function parseReminder(raw) {
   if (!at) {
     m = text.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
     if (m) {
+      if (+m[1] < 1 || +m[1] > 12 || +m[2] > 59) return null;
       let h = parseInt(m[1], 10) % 12;
       if (/pm/i.test(m[3])) h += 12;
       const min = m[2] ? Math.min(59, parseInt(m[2], 10)) : 0;
@@ -35,7 +36,8 @@ export function parseReminder(raw) {
   if (!at) {
     m = text.match(/\b(\d{1,2}):(\d{2})\b/);
     if (m) {
-      const h = Math.min(23, parseInt(m[1], 10));
+      if (+m[1] > 23 || +m[2] > 59) return null;
+      const h = parseInt(m[1], 10);
       const min = Math.min(59, parseInt(m[2], 10));
       at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + (tomorrow ? 1 : 0), h, min);
       if (at <= now) at.setDate(at.getDate() + 1);
@@ -50,6 +52,7 @@ export function parseReminder(raw) {
 export function createReminders(onFire) {
   let items = loadStore('reminders', []);
   if (!Array.isArray(items)) items = [];
+  items = items.filter((item) => Number.isSafeInteger(item?.id));
   let nextId = items.reduce((m, i) => Math.max(m, i.id || 0), 0) + 1;
   let timer = null;
 

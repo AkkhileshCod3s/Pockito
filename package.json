@@ -1,6 +1,7 @@
 {
   "name": "pockito",
   "productName": "Pockito",
+  "desktopName": "pockito.desktop",
   "version": "0.4.7",
   "description": "Pockito, a desktop pet companion that lives on your screen.",
   "author": "Akhilesh <akhileshcodes.tech@gmail.com>",
@@ -45,6 +46,10 @@
         "repo": "Pockito"
       }
     ],
+    "linux": {
+      "category": "Utility",
+      "syncDesktopName": true
+    },
     "mac": {
       "target": [
         "dmg",

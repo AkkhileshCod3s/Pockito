@@ -30,9 +30,9 @@ const director = new PointerDirector({ character, screen, host, canvas: stage.re
 
 // Greet the user shortly after the pet wakes up, every time the app opens — whichever pet is active.
 const GREETINGS = [
-  (name) => `Hi! Welcome back👋`,
-  (name) => `Hey,! Good to see you again.`,
-  (name) => `I missed you! Welcome back 🐾`,
+  () => 'Hi! Welcome back👋',
+  (name) => `Hey, ${name}! Good to see you again.`,
+  () => 'I missed you! Welcome back 🐾',
   (name) => `${name} is happy you're here!`,
 ];
 setTimeout(() => {
@@ -55,34 +55,58 @@ function applyMob(name) {
   character.trigger('idle', {}, true);
 }
 
+let layout;
 function updatePlacement() {
+  const availHeight = window.screen.availHeight;
+  if (layout && layout.width === stage.width && layout.height === stage.height &&
+      layout.size === settings.petSize && layout.mob === character.mob && layout.availHeight === availHeight) {
+    return layout.scale;
+  }
   const scale = screen.scaleForPixels(settings.petSize);
   const [minX, maxX] = screen.movementRange(scale);
   const floorY = screen.floorY(scale);
-  const screenH = Math.max(window.screen.availHeight || 0, stage.height);
+  const screenH = Math.max(availHeight || 0, stage.height);
   const maxLift = Math.max(0, (screenH - 24) / screen.pixelsPerUnit - character.mob.height * scale);
   character.setPlacement({ scale, floorY, minX, maxX, maxLift, halfWidth: screen.halfWidth, halfHeight: screen.halfHeight });
-  stage.setFocus(character.loco.x, floorY, scale);
-  stage.setShadowStrength(1 - character.lift / (1.2 * scale));
+  layout = { width: stage.width, height: stage.height, size: settings.petSize, mob: character.mob, availHeight, scale };
+  return scale;
 }
 
+let wasHidden = false;
 const loop = new Loop((dt, t) => {
   if (settings.mob !== mobName) applyMob(settings.mob);
-  updatePlacement();
-  // Pet hidden: the window may still be alive to host the standalone chat,
-  // so keep the loop running but render no character, shadow or bubble.
-  const hidden = !!settings.petHidden;
-  character.mob.root.visible = !hidden;
-  if (hidden) {
-    stage.setShadowStrength(0);
-    bubble.hide();
-    if (menu.isOpen) menu.close();
+  // Standalone chat still needs pointer routing, but no pet, shadow or WebGL pass.
+  character.mob.root.visible = !settings.petHidden;
+  if (settings.petHidden && !director.drag) {
+    if (!wasHidden) {
+      stage.clear();
+      bubble.hide();
+      if (menu.isOpen) menu.close();
+      wasHidden = true;
+      updatePlacement();
+      director.update(0);
+    }
+    if (chatPanel.isOpen) {
+      updatePlacement();
+      director.update(dt);
+      chatPanel.update();
+    }
+    return;
   }
+  if (wasHidden) {
+    wasHidden = false;
+    stage.clear();
+  }
+  const scale = updatePlacement();
+  stage.setFocus(character.loco.x, character.placement.floorY, scale);
+  stage.setShadowStrength(1 - character.lift / (1.2 * scale));
   director.update(dt);
   character.update(dt, t);
   chatPanel.update();
-  if (!hidden) bubble.update();
-  stage.render();
+  if (!settings.petHidden) {
+    bubble.update();
+    stage.render();
+  }
 });
 loop.start();
 

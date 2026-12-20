@@ -1,4 +1,4 @@
-import { GUINEAPIG_HEIGHT, HOVER, buildGuineaPigRig } from './GuineaPigRig.js';
+import { GUINEAPIG_HEIGHT, buildGuineaPigRig } from './GuineaPigRig.js';
 import { FaceDisplay } from '../face/FaceDisplay.js';
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
@@ -38,7 +38,7 @@ export class GuineaPig {
     }
   }
 
-  triggerPetReaction(count = 1) {
+  triggerPetReaction() {
     this.popcornTimer = 0.8;
     this.playEarShake();
   }
