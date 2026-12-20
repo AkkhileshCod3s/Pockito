@@ -1,10 +1,4 @@
-// PowerShell script run by the persistent system bridge. One process serves
-// every OS feature; each capability is probed in its own try/catch so a failure
-// disables only that widget. Protocol: JSON lines in (commands) / out (replies
-// and push events).
-
-export const PS_SCRIPT = `
-$ErrorActionPreference = 'Stop'
+const ASYNC_HELPERS = `$ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 
 function Emit($obj) {
@@ -23,10 +17,10 @@ try {
     $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction'
   })[0]
 } catch {}
-function Await($op, $type) {
+function Await($op, $type, $timeoutMs = -1) {
   $m = $script:asTask.MakeGenericMethod($type)
   $t = $m.Invoke($null, @($op))
-  $t.Wait(-1) | Out-Null
+  if (-not $t.Wait([int]$timeoutMs)) { throw "Windows did not respond in time" }
   $t.Result
 }
 function AwaitAction($op) {
@@ -34,6 +28,119 @@ function AwaitAction($op) {
   $t.Wait(-1) | Out-Null
 }
 
+`;
+
+const RADIO_INIT = `# --- Capability: Wi-Fi / Bluetooth radios (WinRT) -----------------------------
+$script:radiosOk = $false; $script:radiosToggleOk = $false; $script:radiosReason = ''; $script:radios = $null
+try {
+  if ($null -eq $script:asTask) { throw 'WinRT async bridge unavailable' }
+  [Windows.Devices.Radios.Radio,Windows.Devices.Radios,ContentType=WindowsRuntime] | Out-Null
+  [Windows.Devices.Radios.RadioAccessStatus,Windows.Devices.Radios,ContentType=WindowsRuntime] | Out-Null
+  [Windows.Devices.Radios.RadioState,Windows.Devices.Radios,ContentType=WindowsRuntime] | Out-Null
+  try {
+    $access = Await ([Windows.Devices.Radios.Radio]::RequestAccessAsync()) ([Windows.Devices.Radios.RadioAccessStatus]) 4000
+    if ("$access" -eq 'Allowed') { $script:radiosToggleOk = $true }
+    else { $script:radiosReason = "Radio toggle access denied ($access)" }
+  } catch {
+    $script:radiosReason = "$_"
+  }
+  $script:radios = Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]]) 3000
+  if ($null -ne $script:radios) { $script:radiosOk = $true }
+} catch { $script:radiosReason = "$_" }
+
+`;
+
+const RADIO_FUNCTIONS = `function RadioState($kind) {
+  if (-not $script:radiosOk) { return @{ supported = $false; canToggle = $false; on = $false; reason = $script:radiosReason } }
+  foreach ($r in $script:radios) {
+    if ("$($r.Kind)" -eq $kind) {
+      return @{
+        supported = $true
+        canToggle = ($script:radiosToggleOk -and "$($r.State)" -ne "Disabled")
+        on = ("$($r.State)" -eq 'On')
+        name = "$($r.Name)"
+        reason = $(if ("$($r.State)" -eq "Disabled") { "Radio disabled by Windows or hardware" } elseif (-not $script:radiosToggleOk) { $script:radiosReason } else { $null })
+      }
+    }
+  }
+  return @{ supported = $false; canToggle = $false; on = $false; reason = "No $kind radio found on this device" }
+}
+
+function DndState {
+  $p = 0
+  try { $p = [int](Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\QuietHours' -Name Profile -ErrorAction Stop).Profile } catch {}
+  return @{ supported = $true; on = ($p -ne 0); profile = $p }
+}
+
+function SetDnd($on) {
+  $qh = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\QuietHours'
+  $ns = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings'
+  if (-not (Test-Path $qh)) { New-Item -Path $qh -Force | Out-Null }
+  if (-not (Test-Path $ns)) { New-Item -Path $ns -Force | Out-Null }
+  Set-ItemProperty -Path $qh -Name Profile -Value $(if ($on) { 2 } else { 0 }) -Type DWord
+  Set-ItemProperty -Path $ns -Name NOC_GLOBAL_SETTING_TOASTS_ENABLED -Value $(if ($on) { 0 } else { 1 }) -Type DWord
+  return DndState
+}
+
+`;
+
+const TOGGLE_COMMANDS = `    'toggles:get' {
+      return @{
+        wifi = RadioState 'WiFi'
+        bluetooth = RadioState 'Bluetooth'
+        dnd = DndState
+        airplane = @{ supported = $false; on = $false; reason = 'Windows exposes no stable airplane-mode API without admin rights' }
+      }
+    }
+    'toggle:set' {
+      if ($req.kind -eq 'dnd') { return SetDnd ([bool]$req.on) }
+      if ($req.kind -ne 'wifi' -and $req.kind -ne 'bluetooth') { throw "Unsupported toggle $($req.kind)" }
+      if (-not $script:radiosOk) { throw $script:radiosReason }
+      if (-not $script:radiosToggleOk) { throw $(if ($script:radiosReason) { $script:radiosReason } else { 'Radio control denied by Windows' }) }
+      $kind = $(if ($req.kind -eq 'wifi') { 'WiFi' } else { 'Bluetooth' })
+      foreach ($r in $script:radios) {
+        if ("$($r.Kind)" -eq $kind) {
+          $state = $(if ($req.on) { [Windows.Devices.Radios.RadioState]::On } else { [Windows.Devices.Radios.RadioState]::Off })
+          $res = Await ($r.SetStateAsync($state)) ([Windows.Devices.Radios.RadioAccessStatus]) 3000
+          if ("$res" -ne 'Allowed') { throw "Radio change rejected ($res)" }
+          # Allowed means Windows accepted the request. Confirm the hardware transition.
+          $until = [DateTime]::UtcNow.AddMilliseconds(1500)
+          while ($r.State -ne $state -and [DateTime]::UtcNow -lt $until) {
+            Start-Sleep -Milliseconds 50
+          }
+          if ($r.State -ne $state) { throw "Windows did not confirm the $kind change. Check radio settings." }
+          return RadioState $kind
+        }
+      }
+      throw "No $kind radio found"
+    }
+`;
+
+// Dedicated, blocking stdin reader while Quick Controls is open. No polling or device scans.
+export const RADIO_SCRIPT = `
+${ASYNC_HELPERS}
+${RADIO_INIT}
+${RADIO_FUNCTIONS}
+function Handle($req) {
+  switch ($req.cmd) {
+${TOGGLE_COMMANDS}
+    default { throw 'Unknown radio command' }
+  }
+}
+Emit @{ event = 'ready' }
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  try { $req = $line | ConvertFrom-Json } catch { continue }
+  try {
+    $data = Handle $req
+    Emit @{ id = $req.id; ok = $true; data = $data }
+  } catch {
+    Emit @{ id = $req.id; ok = $false; error = "$_" }
+  }
+}
+`;
+
+export const PS_SCRIPT = `
+${ASYNC_HELPERS}
 # --- Capability: media (SMTC via WinRT) --------------------------------------
 $script:mediaOk = $false; $script:mediaReason = ''; $script:mgr = $null
 try {
@@ -528,24 +635,7 @@ try { Add-Type -AssemblyName System.Drawing; $script:drawingOk = $true } catch {
 $script:zipOk = $false
 try { Add-Type -AssemblyName System.IO.Compression.FileSystem; $script:zipOk = $true } catch {}
 
-# --- Capability: Wi-Fi / Bluetooth radios (WinRT) -----------------------------
-$script:radiosOk = $false; $script:radiosToggleOk = $false; $script:radiosReason = ''; $script:radios = $null
-try {
-  if ($null -eq $script:asTask) { throw 'WinRT async bridge unavailable' }
-  [Windows.Devices.Radios.Radio,Windows.Devices.Radios,ContentType=WindowsRuntime] | Out-Null
-  [Windows.Devices.Radios.RadioAccessStatus,Windows.Devices.Radios,ContentType=WindowsRuntime] | Out-Null
-  [Windows.Devices.Radios.RadioState,Windows.Devices.Radios,ContentType=WindowsRuntime] | Out-Null
-  try {
-    $access = Await ([Windows.Devices.Radios.Radio]::RequestAccessAsync()) ([Windows.Devices.Radios.RadioAccessStatus])
-    if ("$access" -eq 'Allowed') { $script:radiosToggleOk = $true }
-    else { $script:radiosReason = "Radio toggle access denied ($access)" }
-  } catch {
-    $script:radiosReason = "$_"
-  }
-  $script:radios = Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])
-  if ($null -ne $script:radios) { $script:radiosOk = $true }
-} catch { $script:radiosReason = "$_" }
-
+${RADIO_INIT}
 # --- Feature helpers ----------------------------------------------------------
 $script:thumbKey = ''; $script:thumbData = $null; $script:thumbSent = ''
 function MediaThumb($props) {
@@ -613,38 +703,7 @@ function VolumeState {
   return @{ value = [PockitoAudio]::Get(); muted = [PockitoAudio]::GetMute() }
 }
 
-function RadioState($kind) {
-  if (-not $script:radiosOk) { return @{ supported = $false; canToggle = $false; on = $false; reason = $script:radiosReason } }
-  foreach ($r in $script:radios) {
-    if ("$($r.Kind)" -eq $kind) {
-      return @{
-        supported = $true
-        canToggle = $script:radiosToggleOk
-        on = ("$($r.State)" -eq 'On')
-        name = "$($r.Name)"
-        reason = $(if (-not $script:radiosToggleOk) { $script:radiosReason } else { $null })
-      }
-    }
-  }
-  return @{ supported = $false; canToggle = $false; on = $false; reason = "No $kind radio found on this device" }
-}
-
-function DndState {
-  $p = 0
-  try { $p = [int](Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\QuietHours' -Name Profile -ErrorAction Stop).Profile } catch {}
-  return @{ supported = $true; on = ($p -ne 0); profile = $p }
-}
-
-function SetDnd($on) {
-  $qh = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\QuietHours'
-  $ns = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings'
-  if (-not (Test-Path $qh)) { New-Item -Path $qh -Force | Out-Null }
-  if (-not (Test-Path $ns)) { New-Item -Path $ns -Force | Out-Null }
-  Set-ItemProperty -Path $qh -Name Profile -Value $(if ($on) { 2 } else { 0 }) -Type DWord
-  Set-ItemProperty -Path $ns -Name NOC_GLOBAL_SETTING_TOASTS_ENABLED -Value $(if ($on) { 0 } else { 1 }) -Type DWord
-  return DndState
-}
-
+${RADIO_FUNCTIONS}
 function GetSaverFlag {
   $saverOn = $false
   $saverStatus = 'Unknown'
@@ -1443,30 +1502,7 @@ function Handle($req) {
     'volume:get'  { if (-not $script:volOk) { throw $script:volReason }; return VolumeState }
     'volume:set'  { if (-not $script:volOk) { throw $script:volReason }; [PockitoAudio]::Set([float]$req.value); return VolumeState }
     'volume:mute' { if (-not $script:volOk) { throw $script:volReason }; $m = $(if ($null -ne $req.muted) { [bool]$req.muted } else { [bool]$req.on }); [PockitoAudio]::SetMute($m); return VolumeState }
-    'toggles:get' {
-      return @{
-        wifi = RadioState 'WiFi'
-        bluetooth = RadioState 'Bluetooth'
-        dnd = DndState
-        airplane = @{ supported = $false; on = $false; reason = 'Windows exposes no stable airplane-mode API without admin rights' }
-      }
-    }
-    'toggle:set' {
-      if ($req.kind -eq 'dnd') { return SetDnd ([bool]$req.on) }
-      if ($req.kind -ne 'wifi' -and $req.kind -ne 'bluetooth') { throw "Unsupported toggle $($req.kind)" }
-      if (-not $script:radiosOk) { throw $script:radiosReason }
-      if (-not $script:radiosToggleOk) { throw $(if ($script:radiosReason) { $script:radiosReason } else { 'Radio control denied by Windows' }) }
-      $kind = $(if ($req.kind -eq 'wifi') { 'WiFi' } else { 'Bluetooth' })
-      foreach ($r in $script:radios) {
-        if ("$($r.Kind)" -eq $kind) {
-          $state = $(if ($req.on) { [Windows.Devices.Radios.RadioState]::On } else { [Windows.Devices.Radios.RadioState]::Off })
-          $res = Await $r.SetStateAsync($state) ([Windows.Devices.Radios.RadioAccessStatus])
-          if ("$res" -ne 'Allowed') { throw "Radio change rejected ($res)" }
-          return RadioState $kind
-        }
-      }
-      throw "No $kind radio found"
-    }
+${TOGGLE_COMMANDS}
     'battery:get'       { return BatteryState }
     'battery:saver-set' { return SetBatterySaver ([bool]$req.on) }
     'network:get'       { return NetworkState }
@@ -1495,7 +1531,7 @@ function Handle($req) {
 # --- Main loop -----------------------------------------------------------------
 # Peek() on redirected stdin misses late-arriving data in PS 5.1, so a blocking
 # reader runspace feeds a concurrent queue instead.
-$queue = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
+$queue = [System.Collections.Concurrent.BlockingCollection[string]]::new()
 $readerPS = [powershell]::Create()
 $readerPS.AddScript({
   param($q)
@@ -1503,9 +1539,9 @@ $readerPS.AddScript({
   while ($true) {
     $line = $r.ReadLine()
     if ($null -eq $line) { break }
-    $q.Enqueue($line)
+    $q.Add($line)
   }
-  $q.Enqueue('__EOF__')
+  $q.Add('__EOF__')
 }).AddArgument($queue) | Out-Null
 $readerHandle = $readerPS.BeginInvoke()
 $lastMedia = [DateTime]::MinValue
@@ -1517,7 +1553,9 @@ Emit @{
 while ($true) {
   try {
     $line = $null
-    while ($queue.TryDequeue([ref]$line)) {
+    # Wake immediately for commands. Otherwise sleep until the next media sample.
+    $waitMs = if ($script:mediaOk) { [int][Math]::Max(0.0, 1000.0 - ([DateTime]::UtcNow - $lastMedia).TotalMilliseconds) } else { -1 }
+    if ($queue.TryTake([ref]$line, $waitMs)) {
       if ($line -eq '__EOF__') { exit }
       if ([string]::IsNullOrWhiteSpace($line)) { continue }
       $req = $null
@@ -1537,7 +1575,6 @@ while ($true) {
         catch { Emit @{ event = 'media'; data = @{ session = $false } } }
       }
     }
-  } catch {}
-  Start-Sleep -Milliseconds 120
+  } catch { Start-Sleep -Milliseconds 120 }
 }
 `;

@@ -1,3 +1,5 @@
+import { applyAccentTo } from '../notch/colors.js';
+
 // Mirrors electron/settings.js; used as a fallback when running in a plain browser (npx vite).
 export const DEFAULTS = {
   mob: 'bluefish',
@@ -19,7 +21,13 @@ export async function connectSettings() {
   const settings = { ...DEFAULTS };
   if (host) {
     Object.assign(settings, await host.getSettings());
-    host.onSettings((next) => Object.assign(settings, next));
+    applyAccentTo(document.documentElement, settings.notchAccent || '#4da3ff');
+    host.onSettings((next) => {
+      if (next.notchAccent && next.notchAccent !== settings.notchAccent) {
+        applyAccentTo(document.documentElement, next.notchAccent);
+      }
+      Object.assign(settings, next);
+    });
     return { settings, save: (patch) => host.setSettings(patch) };
   }
   try {
@@ -39,6 +47,7 @@ export async function connectSettings() {
     settings.mob = DEFAULTS.mob;
   }
 
+  applyAccentTo(document.documentElement, settings.notchAccent || '#4da3ff');
   return {
     settings,
     save: (patch) => {

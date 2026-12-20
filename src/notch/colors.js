@@ -66,7 +66,13 @@ export function accentTokens(value) {
   for (let step = 1; step <= 32 && contrast(ink, surface) < 4.5; step++) {
     ink = mix(rgb, 255, step / 32);
   }
+  let lightInk = rgb;
+  for (let step = 1; step <= 32 && contrast(lightInk, [218, 218, 218]) < 4.5; step++) {
+    lightInk = mix(rgb, 0, step / 32);
+  }
   return {
+    '--accent-light-ink': rgbToHex(...lightInk),
+    '--fill-rgb': rgb.join(', '),
     '--accent-fill': hex,
     '--accent-hover': rgbToHex(...hover),
     '--on-accent': darkInk ? '#000000' : '#ffffff',
@@ -75,4 +81,10 @@ export function accentTokens(value) {
     '--accent-deep-rgb': mix(ink, 0, 0.22).join(', '),
     '--accent-edge': contrast(rgb, surface) < 3 ? rgbToHex(...ink) : 'transparent',
   };
+}
+
+export function applyAccentTo(element, hex) {
+  const tokens = accentTokens(hex);
+  if (!tokens) return;
+  for (const [name, value] of Object.entries(tokens)) element.style.setProperty(name, value);
 }

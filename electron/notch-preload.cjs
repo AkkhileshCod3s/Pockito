@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('notchHost', {
   mediaCommand: (action, ticks) => ipcRenderer.invoke('notch:media-command', action, ticks),
   setVolume: (value) => ipcRenderer.invoke('notch:volume-set', value),
   setMute: (on) => ipcRenderer.invoke('notch:volume-mute', on),
+  quickVisible: (visible) => ipcRenderer.send('notch:quick-visible', visible),
   setToggle: (kind, on) => ipcRenderer.invoke('notch:toggle-set', kind, on),
   wifiScan: () => ipcRenderer.invoke('notch:wifi-scan'),
   wifiConnect: (opts) => ipcRenderer.invoke('notch:wifi-connect', opts),

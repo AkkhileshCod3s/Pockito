@@ -183,10 +183,10 @@ function applySettings(patch) {
       if (chatOpen) win?.setBounds(stripBounds());
     }
   }
-  if (Object.keys(patch).some((key) => key !== 'notchAccent')) send('settings', settings);
+  send('settings', settings);
   if ('mob' in patch || 'petNames' in patch || 'petHidden' in patch) buildTray();
   broadcastSettings();
-  if ('aiEnabled' in patch) broadcastNotchChat();
+  if ('aiEnabled' in patch || 'notchAccent' in patch) broadcastNotchChat();
 }
 
 function settingsUiState() {
@@ -989,7 +989,7 @@ app.whenReady().then(() => {
   initNotchChatWindow({
     getState: () => ({
       ai: { hasKey: hasKey(), enabled: !!settings.aiEnabled },
-      accent: { blue: '#4da3ff', deep: '#2d82db', rgb: '77, 163, 255', deepRgb: '45, 130, 219' },
+      accent: settings.notchAccent,
     }),
     send: (payload) => runChatRequest(payload || {}, (userText, attachment) => chatNotch({ userText, attachment })),
     pickFile: (parentWin) => pickAttachmentForWindow(parentWin),

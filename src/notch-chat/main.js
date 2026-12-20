@@ -1,3 +1,4 @@
+import { applyAccentTo } from '../notch/colors.js';
 import './style.css';
 import logoUrl from '../../build/icon-256.png?inline';
 import { syncMessages } from '../ui/chatMessages.js';
@@ -72,14 +73,6 @@ let conversation = 0;
 const thinkingEl = document.createElement('div');
 thinkingEl.className = 'msg msg--assistant msg--thinking hidden';
 thinkingEl.innerHTML = '<div class="msg__bubble"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>';
-
-function applyAccent(a) {
-  if (!a) return;
-  const s = document.documentElement.style;
-  s.setProperty('--blue', a.blue);
-  s.setProperty('--blue-deep', a.deep);
-  s.setProperty('--accent-rgb', a.rgb);
-}
 
 function updateSendState() {
   const aiReady = !!(appState.ai?.hasKey && appState.ai?.enabled);
@@ -262,7 +255,7 @@ function applyState(next) {
   if (!next) return;
   const changed = appState.ai?.enabled !== next.ai?.enabled || appState.ai?.hasKey !== next.ai?.hasKey;
   appState = next;
-  applyAccent(next.accent);
+  applyAccentTo(document.documentElement, next.accent || '#4da3ff');
   if (changed || !els.msgList.childElementCount) renderMessages();
 }
 

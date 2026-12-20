@@ -128,7 +128,7 @@ export function create(ctx) {
               </div>
             </div>
           </div>
-          <div class="set-hint">Applies to control buttons and active tiles inside the notch panel only.</div>
+          <div class="set-hint">Applies to buttons, active tiles and both chat panels.</div>
         </div>
       </div>
 

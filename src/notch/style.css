@@ -12,7 +12,7 @@
   --accent-rgb: 77, 163, 255;
   --accent-deep-rgb: 45, 130, 219;
 
-  --surface: rgba(255, 255, 255, 0.065);
+  --surface: url('./grain.png') repeat, linear-gradient(155deg, rgba(255,255,255,.093), rgba(255,255,255,.049));
   --surface-2: rgba(255, 255, 255, 0.14);
   --line: rgba(255, 255, 255, 0.14);
   --line-strong: rgba(255, 255, 255, 0.24);
@@ -262,7 +262,7 @@ svg { width: 18px; height: 18px; display: block; flex: none; }
   flex: none;
 }
 .tabbtn:hover { background: rgba(var(--accent-rgb), 0.12); color: var(--text); }
-.tabbtn.is-active { background: rgba(var(--accent-rgb), 0.18); color: var(--accent-ink); }
+.tabbtn.is-active { background: var(--accent-fill); color: var(--on-accent); box-shadow: inset 0 0 0 1px var(--accent-edge); transition: none; }
 .tabbtn__dot {
   position: absolute; bottom: 3px; left: 50%;
   width: 4px; height: 4px; border-radius: 50%;
@@ -270,7 +270,7 @@ svg { width: 18px; height: 18px; display: block; flex: none; }
   background: var(--accent-ink);
   transition: transform 160ms cubic-bezier(.3, .9, .3, 1);
 }
-.tabbtn.is-active .tabbtn__dot { transform: translateX(-50%) scale(1); }
+.tabbtn.is-active .tabbtn__dot { background: currentColor; transform: translateX(-50%) scale(1); }
 .tabbtn--util { width: 36px; height: 36px; }
 .tabbtn--util svg { width: 16px; height: 16px; }
 
@@ -334,12 +334,12 @@ svg { width: 18px; height: 18px; display: block; flex: none; }
 .btn:hover:not(:disabled) { background: var(--btn-solid-hover); }
 .btn:active:not(:disabled) { transform: scale(0.97); }
 .btn svg { width: 14px; height: 14px; }
-.btn--accent {
+.btn:not(.set-danger) {
   background: var(--accent-fill);
   border: none;
   color: var(--on-accent);
 }
-.btn--accent:hover:not(:disabled) { background: var(--accent-hover); }
+.btn:not(.set-danger):hover:not(:disabled) { background: var(--accent-hover); }
 .btn--sm { padding: 5px 9px; font-size: 11px; border-radius: 8px; }
 
 .iconbtn {
@@ -996,7 +996,6 @@ svg { width: 18px; height: 18px; display: block; flex: none; }
 }
 .qc-tile.is-on:not(.is-unsupported):hover { background: var(--accent-hover); }
 .qc-tile.is-unsupported { background: #1d212b; color: var(--muted); }
-.qc-tile.is-on .spinner { border-color: currentColor; border-right-color: transparent; }
 .qc-tile__icon { color: var(--muted); margin-bottom: 4px; height: 20px; display: grid; place-items: center; }
 .qc-tile.is-on .qc-tile__icon { color: inherit; }
 .qc-tile__icon svg { width: 18px; height: 18px; }
@@ -1191,12 +1190,12 @@ svg { width: 18px; height: 18px; display: block; flex: none; }
 .set-link:hover { text-decoration: underline; }
 
 /* Preserve the chosen fill. A contrasting inner rim separates dark fills from glass. */
-.btn--accent, .chipbtn.is-active, .iconbtn.is-on, .mbtn--play,
+.btn:not(.set-danger), .chipbtn.is-active, .iconbtn.is-on, .mbtn--play,
 .qc-tile.is-on:not(.is-unsupported), .cal__cell.is-today, .panel__toast {
   box-shadow: inset 0 0 0 1px var(--accent-edge);
   transition-property: transform;
 }
-.btn--accent:disabled, .mbtn--play:disabled {
+.btn:not(.set-danger):disabled, .mbtn--play:disabled {
   opacity: 1;
   color: var(--muted);
   background: var(--btn-solid);
@@ -1210,3 +1209,10 @@ svg { width: 18px; height: 18px; display: block; flex: none; }
 .switch input:focus-visible { outline: none; }
 .panel__tabs { overflow-x: auto; scrollbar-width: none; }
 .panel__tabs .tabbtn:focus-visible { outline-offset: -2px; }
+
+/* Static grain tiles also work without backdrop filtering. Keep filters off scrolling rows. */
+.cal, .notes__editor, .widget, .tool-card, .tm-stat, .qc-sliders, .qc-section, .set-card {
+  backdrop-filter: blur(6px);
+  box-shadow: inset 0 1px rgba(255,255,255,.045);
+}
+.qc-tile.is-busy { cursor: progress; }

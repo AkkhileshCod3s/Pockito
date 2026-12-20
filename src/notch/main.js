@@ -1,7 +1,7 @@
 import './style.css';
 import { ICONS } from './icons.js';
 import { esc, fmtTime } from './util.js';
-import { accentTokens } from './colors.js';
+import { applyAccentTo } from './colors.js';
 import { create as createMusic } from './tabs/music.js';
 import { create as createSearch } from './tabs/search.js';
 import { create as createCalendar } from './tabs/calendar.js';
@@ -140,10 +140,8 @@ const timer = (() => {
 let appliedAccent;
 function applyAccent(hex) {
   if (hex === appliedAccent) return;
-  const tokens = accentTokens(hex);
-  if (!tokens) return;
   appliedAccent = hex;
-  for (const [name, value] of Object.entries(tokens)) panel.style.setProperty(name, value);
+  applyAccentTo(panel, hex);
 }
 
 /* ---------- context for tabs ---------- */

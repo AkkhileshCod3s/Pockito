@@ -37,6 +37,8 @@ let bridge = null;
 let media = null;
 let volume = null;
 let toggles = null;
+let quickVisible = false;
+let toggleRevision = 0;
 let battery = null;
 let network = null;
 let bluetooth = null;
@@ -135,6 +137,9 @@ function stopServices() {
   reminders?.stop();
   clipboardHistory?.stop();
   clipboardHistory = null;
+  quickVisible = false;
+  toggleRevision++;
+  toggles?.stop();
   bridge?.stop();
   bridge = null;
   media = volume = toggles = battery = network = bluetooth = null;
@@ -204,7 +209,9 @@ async function refreshNetwork() {
   if (!network || !bridge?.ready || refreshing.has('network')) return;
   refreshing.add('network');
   try {
+    const revision = toggleRevision;
     const res = await network.get();
+    if (revision !== toggleRevision && !state.toggles?.wifi?.on) return;
     if (res.ok) {
       setFeatureError('network', null);
       pushIfChanged('network', res.data);
@@ -219,7 +226,9 @@ async function refreshBluetooth() {
   if (!bluetooth || !bridge?.ready || refreshing.has('bluetooth')) return;
   refreshing.add('bluetooth');
   try {
+    const revision = toggleRevision;
     const res = await bluetooth.getState();
+    if (revision !== toggleRevision && !state.toggles?.bluetooth?.on) return;
     if (res.ok) {
       setFeatureError('bluetooth', null);
       pushIfChanged('bluetooth', res.data);
@@ -231,10 +240,12 @@ async function refreshBluetooth() {
   }
 }
 async function refreshToggles() {
-  if (!toggles || !bridge?.ready || refreshing.has('toggles')) return;
+  if (!toggles || (!quickVisible && !bridge?.ready) || refreshing.has('toggles')) return;
   refreshing.add('toggles');
   try {
+    const revision = toggleRevision;
     const res = await toggles.getAll();
+    if (revision !== toggleRevision) return;
     if (res.ok) {
       setFeatureError('toggles', null);
       pushIfChanged('toggles', res.data);
@@ -289,8 +300,10 @@ function startServices() {
     refreshVolume();
     refreshBattery();
     refreshToggles();
-    refreshNetwork();
-    refreshBluetooth();
+    if (quickVisible) {
+      refreshNetwork();
+      refreshBluetooth();
+    }
   };
   bridge.onMedia = ((prev) => (rawData) => {
     const data = normalizeMedia(rawData);
@@ -334,9 +347,9 @@ function startServices() {
 
   timers.push(setInterval(refreshVolume, 10000));
   timers.push(setInterval(refreshBattery, 45000));
-  timers.push(setInterval(refreshNetwork, 30000));
-  timers.push(setInterval(refreshBluetooth, 30000));
-  timers.push(setInterval(refreshToggles, 20000));
+  timers.push(setInterval(() => { if (quickVisible) refreshNetwork(); }, 30000));
+  timers.push(setInterval(() => { if (quickVisible) refreshBluetooth(); }, 30000));
+  timers.push(setInterval(() => { if (quickVisible) refreshToggles(); }, 20000));
 
   feed.emit();
 }
@@ -444,18 +457,40 @@ function registerIpc() {
     return res;
   });
 
+  ipcMain.on('notch:quick-visible', (e, visible) => {
+    if (!fromNotch(e) || quickVisible === !!visible) return;
+    quickVisible = !!visible;
+    toggles?.setVisible(quickVisible);
+    if (quickVisible) {
+      refreshToggles();
+      refreshNetwork();
+      refreshBluetooth();
+    }
+  });
+
   ipcMain.handle('notch:toggle-set', async (e, kind, on) => {
     if (!fromNotch(e) || !toggles) return { ok: false, error: 'Unavailable' };
-    const res = await toggles.set(kind, on);
+    const service = toggles;
+    const res = await service.set(kind, on);
+    if (service !== toggles) return { ok: false, error: 'Panel closed' };
+    toggleRevision++;
     if (res.ok && res.data && ['wifi', 'bluetooth', 'dnd'].includes(kind)) {
       const nextToggles = { ...(state.toggles || {}), [kind]: res.data };
       pushIfChanged('toggles', nextToggles);
       // Run slow network/device state refresh asynchronously after returning so the
       // toggle itself feels immediate and is never blocked by a scan.
-      if (kind === 'wifi') setTimeout(() => { refreshNetwork(); }, 600);
-      if (kind === 'bluetooth') setTimeout(() => { refreshBluetooth(); }, 600);
+      if (kind !== 'dnd') {
+        if (!on && kind === 'wifi') pushIfChanged('network', { ...state.network, ssid: null, signal: null });
+        if (!on && kind === 'bluetooth') pushIfChanged('bluetooth', { ...state.bluetooth, connectedNames: [], connectedName: null, radioOn: false });
+        setTimeout(() => {
+          if (quickVisible && toggles === service) {
+            if (kind === 'wifi') refreshNetwork();
+            else refreshBluetooth();
+          }
+        }, 600);
+      }
     } else if (!res.ok) {
-      setTimeout(() => { refreshToggles(); }, 200);
+      setTimeout(() => { if (service === toggles) refreshToggles(); }, 500);
     }
     return res;
   });
@@ -463,7 +498,7 @@ function registerIpc() {
   ipcMain.handle('notch:wifi-scan', async (e) => {
     if (!fromNotch(e) || !network) return { ok: false, error: 'Unavailable' };
     const res = await network.scan();
-    if (res.ok && res.data?.connectedSsid !== undefined) await refreshNetwork();
+    if (res.ok && res.data?.connectedSsid !== undefined) void refreshNetwork();
     return res;
   });
 
@@ -471,7 +506,7 @@ function registerIpc() {
     if (!fromNotch(e) || !network) return { ok: false, error: 'Unavailable' };
     const res = await network.connect(opts);
     if (res.ok && res.data?.network) pushUpdate({ network: res.data.network });
-    else await refreshNetwork();
+    else void refreshNetwork();
     return res;
   });
 
@@ -479,7 +514,7 @@ function registerIpc() {
     if (!fromNotch(e) || !network) return { ok: false, error: 'Unavailable' };
     const res = await network.disconnect();
     if (res.ok && res.data) pushUpdate({ network: res.data });
-    else await refreshNetwork();
+    else void refreshNetwork();
     return res;
   });
 
@@ -512,7 +547,7 @@ function registerIpc() {
           reason: bt.reason || null,
         },
       });
-    } else await refreshBluetooth();
+    } else void refreshBluetooth();
     return res;
   });
 
@@ -528,7 +563,7 @@ function registerIpc() {
           reason: bt.reason || null,
         },
       });
-    } else await refreshBluetooth();
+    } else void refreshBluetooth();
     return res;
   });
 

@@ -87,7 +87,8 @@ export function create(ctx) {
   const brightNote = $('.qc-bright-note');
 
   async function loadBrightness() {
-    const res = await ctx.host.getBrightness();
+    const res = await ctx.host.getBrightness().catch(() => null);
+    if (destroyed) return;
     if (res?.ok && res.data?.supported) {
       brightBar.disabled = false;
       brightBar.value = res.data.value;
@@ -135,20 +136,34 @@ export function create(ctx) {
     const refs = tileEls.get(id);
     if (!refs) return;
     const reason = opts.reason || '';
-    const iconHtml = opts.busy ? '<span class="spinner"></span>' : icon;
+    const iconHtml = icon;
+    if (opts.busy) sub = 'Changing…';
     const sig = `${!!on}|${!!opts.unsupported}|${!!opts.busy}|${label}|${sub}|${reason}|${iconHtml}`;
     if (tileState.get(id) === sig) return;
     tileState.set(id, sig);
     refs.btn.classList.toggle('is-on', !!on);
     refs.btn.classList.toggle('is-unsupported', !!opts.unsupported);
     refs.btn.classList.toggle('is-busy', !!opts.busy);
+    refs.btn.setAttribute('aria-busy', String(!!opts.busy));
+    refs.btn.setAttribute('aria-disabled', String(!!opts.busy));
     if (refs.btn.title !== reason) refs.btn.title = reason;
-    if (refs.icon.innerHTML !== iconHtml) refs.icon.innerHTML = iconHtml;
+    if (refs.currentIcon !== iconHtml) {
+      refs.icon.innerHTML = iconHtml;
+      refs.currentIcon = iconHtml;
+    }
     if (refs.label.textContent !== label) refs.label.textContent = label;
     if (refs.sub.textContent !== sub) refs.sub.textContent = sub;
   }
 
-  let busyTile = null;
+  const busy = new Set();
+  let destroyed = false;
+  let visible = false;
+
+  function setVisible(next) {
+    if (visible === next) return;
+    visible = next;
+    ctx.host.quickVisible?.(next);
+  }
 
   function renderTiles() {
     ensureTileEls();
@@ -177,34 +192,43 @@ export function create(ctx) {
     const saverSub = batErr && !bat.present ? 'unavailable' : !bat.present ? 'No battery' : (bat.saverOn ? 'On' : (pct != null ? `${pct}%${bat.charging ? ' · charging' : ''}` : 'Off'));
     const batSub = batErr && !bat.present ? 'unavailable' : bat.present ? `${pct != null ? `${pct}%` : '—'}${bat.charging ? ' · charging' : bat.minutes ? ` · ~${Math.floor(bat.minutes / 60)}h ${bat.minutes % 60}m` : ''}` : 'AC power';
 
-    updateTile('wifi', net.ethernet && !net.ssid ? ICONS.ethernet : ICONS.wifi, 'Wi-Fi', wifiSub, wifi.on && wifi.supported, { unsupported: wifiUnavail, reason: wifi.reason || wifiErr, busy: busyTile === 'wifi' });
-    updateTile('bluetooth', ICONS.bluetooth, 'Bluetooth', btSub, bluetooth.on && bluetooth.supported, { unsupported: btUnavail, reason: bluetooth.reason || btErr, busy: busyTile === 'bluetooth' });
+    updateTile('wifi', net.ethernet && !net.ssid ? ICONS.ethernet : ICONS.wifi, 'Wi-Fi', wifiSub, wifi.on && wifi.supported, { unsupported: wifiUnavail, reason: wifi.reason || wifiErr, busy: busy.has('wifi') });
+    updateTile('bluetooth', ICONS.bluetooth, 'Bluetooth', btSub, bluetooth.on && bluetooth.supported, { unsupported: btUnavail, reason: bluetooth.reason || btErr, busy: busy.has('bluetooth') });
     updateTile('airplane', ICONS.plane, 'Airplane mode', 'Opens Settings', false, { unsupported: true, reason: 'No stable Windows API — opens the Settings page instead' });
-    updateTile('saver', ICONS.leaf, 'Energy saver', saverSub, !!bat.saverOn, { unsupported: saverUnavail, reason: bat.saverReason || batErr, busy: busyTile === 'saver' });
-    updateTile('dnd', ICONS.bell, 'Do not disturb', dnd.supported ? (dnd.on ? 'On' : 'Off') : 'unavailable', dnd.on && dnd.supported, { unsupported: dndUnavail, reason: dnd.reason || dndErr, busy: busyTile === 'dnd' });
-    updateTile('captions', ICONS.captions, 'Live captions', 'Win + Ctrl + L', false, { busy: busyTile === 'captions' });
+    updateTile('saver', ICONS.leaf, 'Energy saver', saverSub, !!bat.saverOn, { unsupported: saverUnavail, reason: bat.saverReason || batErr, busy: busy.has('saver') });
+    updateTile('dnd', ICONS.bell, 'Do not disturb', dnd.supported ? (dnd.on ? 'On' : 'Off') : 'unavailable', dnd.on && dnd.supported, { unsupported: dndUnavail, reason: dnd.reason || dndErr, busy: busy.has('dnd') });
+    updateTile('captions', ICONS.captions, 'Live captions', 'Win + Ctrl + L', false, { busy: busy.has('captions') });
     updateTile('access', ICONS.access, 'Accessibility', 'Opens Settings', false, {});
     updateTile('battery', bat.charging ? ICONS.bolt : ICONS.battery, 'Battery', batSub, !!bat.charging, { unsupported: !bat.present || (!!batErr && bat.present === undefined), reason: batErr });
   }
 
   async function onTile(id) {
+    if (busy.has(id) || destroyed) return;
+    try {
+      await changeTile(id);
+    } catch {
+      if (!destroyed) ctx.toast('Could not reach the system controls');
+    } finally {
+      if (busy.delete(id) && !destroyed) renderTiles();
+    }
+  }
+
+  async function changeTile(id) {
     const t = ctx.state.toggles || {};
     const bat = ctx.state.battery || {};
     if (id === 'airplane') { ctx.host.openSettingsPage('ms-settings:network-airplanemode'); ctx.toast('Airplane mode has no public API — opened Settings'); return; }
     if (id === 'access') { ctx.host.openSettingsPage('ms-settings:easeofaccess'); return; }
     if (id === 'battery') { ctx.host.openSettingsPage('ms-settings:powersleep'); return; }
     if (id === 'captions') {
-      busyTile = 'captions'; renderTiles();
+      busy.add(id); renderTiles();
       const res = await ctx.host.liveCaptions();
-      busyTile = null; renderTiles();
       ctx.toast(res?.ok ? 'Toggled live captions' : (res?.error || 'Live captions unavailable'));
       return;
     }
     if (id === 'saver') {
       if (!bat.present || !bat.saverSupported) { ctx.toast(bat.saverReason || 'Energy saver unavailable'); return; }
-      busyTile = 'saver'; renderTiles();
+      busy.add(id); renderTiles();
       const res = await ctx.host.setBatterySaver(!bat.saverOn);
-      busyTile = null;
       if (!res?.ok) ctx.toast(res?.error || 'Could not toggle energy saver');
       else if (res.data?.saverNote) ctx.toast(res.data.saverNote);
       renderTiles();
@@ -215,20 +239,15 @@ export function create(ctx) {
       if (!cur.supported) { ctx.toast(cur.reason || 'Unavailable on this system'); return; }
       if (cur.canToggle === false) { ctx.toast(cur.reason || 'Windows denied radio access — use Settings'); ctx.host.openSettingsPage(id === 'bluetooth' ? 'ms-settings:bluetooth' : id === 'wifi' ? 'ms-settings:network-wifi' : 'ms-settings:quiethours'); return; }
       const targetOn = !cur.on;
-      const prevToggles = ctx.state.toggles;
-      // Optimistically flip the tile immediately so the UI feels instant.
-      ctx.state.toggles = { ...(ctx.state.toggles || {}), [id]: { ...cur, on: targetOn } };
-      busyTile = id;
+      busy.add(id);
       renderTiles();
       const res = await ctx.host.setToggle(id, targetOn);
-      busyTile = null;
-      if (res?.ok && res.data) {
-        ctx.state.toggles = { ...(ctx.state.toggles || {}), [id]: res.data };
+      if (destroyed) return;
+      if (res?.ok && res.data?.on === targetOn) {
+        ctx.state.toggles = { ...ctx.state.toggles, [id]: res.data };
       } else {
-        ctx.state.toggles = prevToggles;
-        ctx.toast(res?.error || 'Toggle failed');
+        ctx.toast(res?.error || 'Windows did not confirm the change');
       }
-      renderTiles();
     }
   }
 
@@ -276,9 +295,34 @@ export function create(ctx) {
     });
   }
 
-  async function wifiScan() {
+  let wifiOn = ctx.state.toggles?.wifi?.on;
+  let btOn = ctx.state.toggles?.bluetooth?.on;
+  const scanning = new Set();
+  async function scanOnce(id, request) {
+    if (scanning.has(id) || destroyed) return;
+    if (id === 'wifi' && wifiOn === false) { wifiList.textContent = 'Wi-Fi is off'; return; }
+    if (id === 'bt' && btOn === false) { btList.textContent = 'Bluetooth is off'; return; }
+    const button = $('.qc-' + id + '-scan');
+    scanning.add(id);
+    button.disabled = true;
+    try {
+      await request();
+    } catch {
+      $('.qc-' + id + '-list').textContent = 'Scan failed. Please try again.';
+    } finally {
+      button.disabled = false;
+      scanning.delete(id);
+    }
+  }
+
+  function wifiScan() { return scanOnce('wifi', readNetworks); }
+  async function readNetworks() {
     wifiList.innerHTML = '<div class="widget__loading"><span class="spinner"></span> Scanning…</div>';
     const res = await ctx.host.wifiScan();
+    if (destroyed || ctx.state.toggles?.wifi?.on === false) {
+      wifiList.textContent = 'Wi-Fi is off';
+      return;
+    }
     if (!res?.ok) { wifiList.innerHTML = `<div class="widget__error">${esc(res?.error || 'Scan failed')}</div>`; return; }
     const d = res.data || {};
     wifiConnected = d.connectedSsid || null;
@@ -294,7 +338,10 @@ export function create(ctx) {
     passwordFor = null;
     wifiList.querySelectorAll('.qc-net').forEach((r) => r.classList.add('is-busy'));
     ctx.toast(`Connecting to ${n.ssid}…`);
-    const res = await ctx.host.wifiConnect({ ssid: n.ssid, password: password || '', auth: n.auth || '', encryption: n.encryption || '' });
+    const res = await ctx.host.wifiConnect({
+      ssid: n.ssid, password: password || '', auth: n.auth || '', encryption: n.encryption || '',
+    }).catch(() => null);
+    if (destroyed || wifiOn === false) return;
     if (res?.ok) {
       ctx.toast(`Connected to ${n.ssid}`);
       await wifiScan();
@@ -308,7 +355,7 @@ export function create(ctx) {
 
   async function wifiClick(n) {
     if (n.connected || n.ssid === wifiConnected) {
-      const res = await ctx.host.wifiDisconnect();
+      const res = await ctx.host.wifiDisconnect().catch(() => null);
       ctx.toast(res?.ok ? 'Disconnected' : (res?.error || 'Disconnect failed'));
       await wifiScan();
       return;
@@ -320,7 +367,7 @@ export function create(ctx) {
 
   $('.qc-wifi-scan').addEventListener('click', wifiScan);
   $('.qc-wifi-disconnect').addEventListener('click', async () => {
-    const res = await ctx.host.wifiDisconnect();
+    const res = await ctx.host.wifiDisconnect().catch(() => null);
     ctx.toast(res?.ok ? 'Disconnected' : (res?.error || 'Not connected'));
     if (res?.ok) await wifiScan();
   });
@@ -350,7 +397,8 @@ export function create(ctx) {
       row.querySelector('.qc-net__main').addEventListener('click', async () => {
         row.classList.add('is-busy');
         ctx.toast(`${d.connected ? 'Disconnecting' : 'Connecting'} ${d.name}…`);
-        const res = d.connected ? await ctx.host.btDisconnect(d) : await ctx.host.btConnect(d);
+        const res = await (d.connected ? ctx.host.btDisconnect(d) : ctx.host.btConnect(d)).catch(() => null);
+        if (destroyed || btOn === false) return;
         row.classList.remove('is-busy');
         ctx.toast(res?.ok ? (d.connected ? 'Disconnected' : `Connected to ${d.name}`) : (res?.error || 'Bluetooth action failed'));
         await btScan(false);
@@ -358,9 +406,14 @@ export function create(ctx) {
     });
   }
 
-  async function btScan(scan) {
+  function btScan(scan) { return scanOnce('bt', () => readDevices(scan)); }
+  async function readDevices(scan) {
     btList.innerHTML = `<div class="widget__loading"><span class="spinner"></span> ${scan ? 'Scanning (takes a few seconds)…' : 'Refreshing…'}</div>`;
     const res = await ctx.host.btList(scan);
+    if (destroyed || ctx.state.toggles?.bluetooth?.on === false) {
+      btList.textContent = 'Bluetooth is off';
+      return;
+    }
     if (!res?.ok) { btList.innerHTML = `<div class="widget__error">${esc(res?.error || 'Bluetooth unavailable')}</div>`; return; }
     const d = res.data || {};
     btDevices = d.devices || [];
@@ -378,6 +431,7 @@ export function create(ctx) {
     if (!btBody.hidden && !btDevices.length) btScan(false);
   });
 
+  setVisible(true);
   renderVolume();
   renderTiles();
   loadBrightness();
@@ -385,9 +439,22 @@ export function create(ctx) {
   return {
     el,
     onState(patch) {
+      const prevWifi = wifiOn, prevBt = btOn;
+      wifiOn = ctx.state.toggles?.wifi?.on;
+      btOn = ctx.state.toggles?.bluetooth?.on;
+      if (wifiOn === false && prevWifi !== false) {
+        wifiNetworks = [];
+        passwordFor = wifiConnected = null;
+        wifiList.textContent = 'Wi-Fi is off';
+      } else if (wifiOn && prevWifi === false && !wifiBody.hidden && visible) wifiScan();
+      if (btOn === false && prevBt !== false) {
+        btDevices = [];
+        btList.textContent = 'Bluetooth is off';
+      } else if (btOn && prevBt === false && !btBody.hidden && visible) btScan(false);
       if ('volume' in patch || 'errors' in patch) renderVolume();
       if ('toggles' in patch || 'network' in patch || 'bluetooth' in patch || 'battery' in patch || 'errors' in patch) renderTiles();
     },
-    destroy() {},
+    setVisible,
+    destroy() { destroyed = true; setVisible(false); },
   };
 }

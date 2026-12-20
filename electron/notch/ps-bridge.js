@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -36,7 +37,7 @@ export class PsBridge {
     this.scriptPath = null;
   }
 
-  start() {
+  start(script = PS_SCRIPT) {
     if (process.platform !== 'win32') {
       throw new Error('System bridge requires Windows');
     }
@@ -46,8 +47,8 @@ export class PsBridge {
     this.readyPromise = new Promise((resolve) => {
       this.resolveReady = resolve;
     });
-    this.scriptPath = path.join(os.tmpdir(), `pockito-bridge-${process.pid}-${Date.now()}.ps1`);
-    fs.writeFileSync(this.scriptPath, `\uFEFF${PS_SCRIPT}`, 'utf8');
+    this.scriptPath = path.join(os.tmpdir(), `pockito-bridge-${process.pid}-${randomUUID()}.ps1`);
+    fs.writeFileSync(this.scriptPath, `\uFEFF${script}`, 'utf8');
     this.child = spawn(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', this.scriptPath],
