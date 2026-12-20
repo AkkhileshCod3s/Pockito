@@ -20,7 +20,16 @@ export function createNetwork(bridge) {
             auth: String(opts?.auth || ''),
             encryption: String(opts?.encryption || ''),
           };
-      return bridge.request('wifi:connect', payload, 25000);
+      const res = await bridge.request('wifi:connect', payload, 25000);
+      if (res.ok && res.data?.ok === false) {
+        return {
+          ok: false,
+          error: res.data.error || 'Connection failed',
+          needsPassword: !!res.data.needsPassword,
+          data: res.data,
+        };
+      }
+      return res;
     },
     async disconnect() {
       if (!bridge.child || bridge.stopped) return unavailable();

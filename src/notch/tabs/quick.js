@@ -237,7 +237,14 @@ export function create(ctx) {
     if (id === 'wifi' || id === 'bluetooth' || id === 'dnd') {
       const cur = t[id] || {};
       if (!cur.supported) { ctx.toast(cur.reason || 'Unavailable on this system'); return; }
-      if (cur.canToggle === false) { ctx.toast(cur.reason || 'Windows denied radio access — use Settings'); ctx.host.openSettingsPage(id === 'bluetooth' ? 'ms-settings:bluetooth' : id === 'wifi' ? 'ms-settings:network-wifi' : 'ms-settings:quiethours'); return; }
+      if (cur.canToggle === false) {
+        const msg = /denied/i.test(cur.reason || '')
+          ? 'Radio access denied by Windows — opened Settings'
+          : (cur.reason || 'Windows denied radio access — use Settings');
+        ctx.toast(msg);
+        ctx.host.openSettingsPage(id === 'bluetooth' ? 'ms-settings:bluetooth' : id === 'wifi' ? 'ms-settings:network-wifi' : 'ms-settings:quiethours');
+        return;
+      }
       const targetOn = !cur.on;
       busy.add(id);
       renderTiles();
@@ -264,7 +271,10 @@ export function create(ctx) {
   }
 
   function renderWifi() {
-    if (!wifiNetworks.length) return;
+    if (!wifiNetworks.length) {
+      wifiList.innerHTML = '<div class="widget__loading">No networks found.</div>';
+      return;
+    }
     wifiList.innerHTML = wifiNetworks.map((n, i) => {
       const connected = n.connected || n.ssid === wifiConnected;
       const secure = n.secured ?? n.secure ?? /wpa|wep|rsna/i.test(n.auth || '');
@@ -348,8 +358,8 @@ export function create(ctx) {
     } else {
       const err = res?.error || 'Connection failed';
       ctx.toast(err);
-      if (/password|key|profile/i.test(err) && !password) { passwordFor = n.ssid; renderWifi(); }
-      else renderWifi();
+      if ((res?.needsPassword || /password|key|profile/i.test(err)) && !password) passwordFor = n.ssid;
+      renderWifi();
     }
   }
 

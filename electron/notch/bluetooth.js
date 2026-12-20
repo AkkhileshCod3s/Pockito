@@ -12,18 +12,26 @@ export function createBluetooth(bridge) {
     },
     async connect(device) {
       if (!bridge.child || bridge.stopped) return unavailable();
-      return bridge.request('bt:connect', {
+      const res = await bridge.request('bt:connect', {
         deviceId: device?.id || '',
         address: device?.address || '',
         paired: !!device?.paired,
       }, 25000);
+      if (res.ok && res.data?.ok === false) {
+        return { ok: false, error: res.data.error || 'Bluetooth connection failed', data: res.data };
+      }
+      return res;
     },
     async disconnect(device) {
       if (!bridge.child || bridge.stopped) return unavailable();
-      return bridge.request('bt:disconnect', {
+      const res = await bridge.request('bt:disconnect', {
         deviceId: device?.id || '',
         address: device?.address || '',
       }, 18000);
+      if (res.ok && res.data?.ok === false) {
+        return { ok: false, error: res.data.error || 'Bluetooth disconnect failed', data: res.data };
+      }
+      return res;
     },
   };
 }
