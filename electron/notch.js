@@ -25,8 +25,8 @@ const DEV_URL = process.env.VITE_DEV_SERVER_URL;
 // The window is sized to exactly the visible card plus a transparent shadow
 // gutter (M). Nothing is painted outside the card, so there is no dark halo.
 const M = 26;
-const PANEL_H_W = 860;
-const PANEL_H_H = 560;
+const PANEL_H_W = 640;
+const PANEL_H_H = 400;
 // Fixed window sized to the expanded panel bounding box so hover events never
 // miss and the notch always sits centered at the top of the primary display.
 const WIN_W = PANEL_H_W + M * 2;

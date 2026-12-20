@@ -306,7 +306,6 @@ pill.addEventListener('mouseenter', () => {
   clearTimeout(leaveTimer);
   leaveTimer = null;
   setOver(true);
-  if (!expanded) expand(false);
 });
 
 pill.addEventListener('click', () => {
@@ -326,7 +325,6 @@ document.addEventListener('mousemove', (e) => {
     setOver(true);
     clearTimeout(leaveTimer);
     leaveTimer = null;
-    if (!expanded && hit.onPill) expand(false);
     return;
   }
   setOver(false);
